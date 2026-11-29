@@ -51,8 +51,11 @@ def _is_safe_module_url(url: str) -> bool:
     return True
 
 
-async def _push_personnel_to_modules(db: AsyncSession, payload: dict, exclude_module: str | None = None) -> None:
+async def _push_personnel_to_modules(db: AsyncSession, payload: dict | list[dict], exclude_module: str | None = None) -> None:
     """Fire-and-forget broadcast of a personnel change to every module.
+
+    `payload` is one change, or a list of them sent one after the other to
+    each module (an import), never all at once.
 
     Modules that care implement `POST /api/internal/personnel-sync`
     (service-token protected). Errors are swallowed — the source of
@@ -73,16 +76,21 @@ async def _push_personnel_to_modules(db: AsyncSession, payload: dict, exclude_mo
     )
     modules = [m for m in result.scalars().all() if m.id != exclude_module]
 
+    payloads = payload if isinstance(payload, list) else [payload]
+    if not payloads:
+        return
+
     async def _push_one(url: str):
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                await client.post(
-                    url.rstrip("/") + "/api/internal/personnel-sync",
-                    headers={"X-Service-Token": SERVICE_TOKEN, "Content-Type": "application/json"},
-                    json=payload,
-                )
-        except Exception as e:
-            logger.debug("personnel-sync push to %s failed: %s", url, e)
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            for one in payloads:
+                try:                                    # one change lost does not lose the next ones
+                    await client.post(
+                        url.rstrip("/") + "/api/internal/personnel-sync",
+                        headers={"X-Service-Token": SERVICE_TOKEN, "Content-Type": "application/json"},
+                        json=one,
+                    )
+                except Exception as e:
+                    logger.debug("personnel-sync push to %s failed: %s", url, e)
 
     for mod in modules:
         url = mod.internal_url
@@ -178,6 +186,72 @@ _CSV_WORDS = {"active": "actif", "inactive": "inactif", "left": "inactif", "recr
               "apprentice": "alternant", "intern": "stagiaire"}
 
 
+MAX_ACCOUNTS = 100
+# A perimeter name is shown and picked as a whole: the modules' pickers split
+# a value on these.
+_PERIMETER_FORBIDDEN = (",", " - ")
+
+
+def _account_line(value: object, field: str, limit: int) -> str:
+    text = str(value or "").strip()
+    if "\r" in text or "\n" in text:
+        raise HTTPException(status_code=422, detail=f"{field} must be on one line")
+    if len(text) > limit:
+        raise HTTPException(status_code=422, detail=f"{field} is longer than {limit} characters")
+    return text
+
+
+def _account(given: object) -> dict:
+    """One account of a person: a perimeter (GitHub, an application…), the
+    account name on it, an optional role — the shape Compliance and Access
+    read."""
+    if not isinstance(given, dict):
+        raise HTTPException(status_code=422, detail="an account is {perimetre, compte, role}")
+    perimetre = _account_line(given.get("perimetre"), "perimetre", 100)
+    compte = _account_line(given.get("compte"), "compte", 255)
+    if not perimetre or not compte:
+        raise HTTPException(status_code=422, detail="an account needs a perimeter and an account name")
+    if any(c in perimetre for c in _PERIMETER_FORBIDDEN):
+        raise HTTPException(status_code=422, detail=f"a perimeter name holds neither a comma nor \" - \": {perimetre[:100]}")
+    return {"perimetre": perimetre, "compte": compte, "role": _account_line(given.get("role"), "role", 255)}
+
+
+def _account_key(a: dict) -> tuple[str, str]:
+    return a["perimetre"].lower(), a["compte"].lower()
+
+
+def _accounts(given: object) -> list[dict]:
+    """A person's accounts, checked: at most MAX_ACCOUNTS, none twice."""
+    if not isinstance(given, list):
+        raise HTTPException(status_code=422, detail="comptes must be a list")
+    if len(given) > MAX_ACCOUNTS:
+        raise HTTPException(status_code=422, detail=f"a person has at most {MAX_ACCOUNTS} accounts")
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for a in given:
+        acc = _account(a)
+        if _account_key(acc) in seen:
+            raise HTTPException(status_code=422, detail=f"the account {acc['compte'][:255]} on {acc['perimetre']} is listed twice")
+        seen.add(_account_key(acc))
+        out.append(acc)
+    return out
+
+
+async def _account_owners(db: AsyncSession, exclude: uuid.UUID | None = None) -> dict[tuple[str, str], str]:
+    """Who holds each account of the directory: an account is one person's."""
+    rows = (await db.execute(select(Personnel.id, Personnel.email, Personnel.comptes))).all()
+    return {_account_key(a): email for pid, email, comptes in rows if pid != exclude
+            for a in (comptes or []) if isinstance(a, dict) and a.get("perimetre") and a.get("compte")}
+
+
+async def _unique_accounts(db: AsyncSession, comptes: list[dict], exclude: uuid.UUID | None = None) -> None:
+    owners = await _account_owners(db, exclude)
+    for a in comptes:
+        other = owners.get(_account_key(a))
+        if other:
+            raise HTTPException(status_code=409, detail=f"the account {a['compte']} on {a['perimetre']} is already {other}'s")
+
+
 def _departure(statut: str, value: object) -> str | None:
     """The departure date to store: YYYY-MM-DD, and only for a person who
     left (`inactif`); refused when it is not a date."""
@@ -213,6 +287,7 @@ def _to_dict(p: Personnel) -> dict:
         "statut": p.statut or "actif",
         "type_contrat": p.type_contrat or "",
         "date_depart": p.date_depart or None,
+        "comptes": list(p.comptes or []),
         "telephone": p.telephone or "",
         "site": p.site or "",
         "manager_email": p.manager_email or "",
@@ -239,11 +314,13 @@ async def create_personnel(body: dict, user: User = Depends(get_current_user), d
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Email already exists in directory")
     statut, type_contrat = _status(body.get("statut"), body.get("type_contrat"))
+    comptes = _accounts(body.get("comptes") or [])
+    await _unique_accounts(db, comptes)
     p = Personnel(
         nom=body.get("nom", ""), prenom=body.get("prenom", ""),
         email=email, fonction=body.get("fonction", ""),
         departement=body.get("departement", ""), statut=statut, type_contrat=type_contrat,
-        date_depart=_departure(statut, body.get("date_depart")),
+        date_depart=_departure(statut, body.get("date_depart")), comptes=comptes,
         telephone=body.get("telephone", ""), site=body.get("site", ""),
         manager_email=manager_email,
     )
@@ -263,8 +340,21 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
     p = await db.get(Personnel, person_id)
     if not p:
         raise HTTPException(status_code=404, detail="Person not found")
-    if (p.sync_source or "") == "access":
-        raise HTTPException(status_code=403, detail="This person is managed by Access (HR connector): editing is disabled in Pilot.")
+    from_access = (p.sync_source or "") == "access"
+    if from_access and set(body) - {"comptes"}:
+        # HR owns the identity; the accounts are not HR's and are entered here.
+        raise HTTPException(status_code=403, detail="This person is managed by Access (HR connector): only their accounts are edited in Pilot.")
+    if "comptes" in body:
+        comptes = _accounts(body.get("comptes") or [])
+        await _unique_accounts(db, comptes, exclude=p.id)
+        p.comptes = comptes
+    if from_access:
+        p.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+        await db.refresh(p)
+        # Access too: it keeps the accounts Pilot gives, on the rows its HR connector holds.
+        await _push_personnel_to_modules(db, {"action": "upsert", "personnel": _to_dict(p)})
+        return _to_dict(p)
     old_email = p.email
     if "statut" in body or "type_contrat" in body:
         p.statut, p.type_contrat = _status(body.get("statut"), body.get("type_contrat"),
@@ -310,7 +400,9 @@ async def delete_personnel(person_id: uuid.UUID, user: User = Depends(get_curren
 
 @router.post("/api/directory/import-csv")
 async def import_csv(file: UploadFile, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    """Import personnel from CSV. Columns: nom, prenom, email, fonction, departement, statut, type_contrat, date_depart, telephone, site, manager_email."""
+    """Import personnel from CSV. Columns: nom, prenom, email, fonction, departement, statut, type_contrat, date_depart, telephone, site, manager_email,
+    and perimetre, compte, role_compte for an account (one line per account; `role` is the person's function). A person already in the directory is left as
+    they are, but takes the accounts of their lines. The people created or given an account are broadcast."""
     require_admin(user)
     content = await read_csv_upload(file, 5 * 1024 * 1024)
     for enc in ("utf-8-sig", "utf-8", "latin-1"):
@@ -340,11 +432,15 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
         "telephone": "telephone", "phone": "telephone", "tel": "telephone",
         "site": "site", "location": "site", "localisation": "site",
         "manager": "manager_email", "manager_email": "manager_email",
+        "perimetre": "perimetre", "perimeter": "perimetre",
+        "compte": "compte", "account": "compte",
+        "account_role": "role", "role_compte": "role",
     }
 
-    existing_result = await db.execute(select(Personnel.email))
-    existing_emails = {row[0].lower() for row in existing_result.all()}
-    imported = unreadable = 0
+    people = {p.email.lower(): p for p in (await db.execute(select(Personnel))).scalars().all() if p.email}
+    owners = await _account_owners(db)
+    imported = unreadable = accounts = 0
+    touched: dict[str, Personnel] = {}
 
     for row in reader:
         mapped = {}
@@ -357,33 +453,59 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
                 mapped[field] = val.strip()
 
         email = (mapped.get("email") or "").strip().lower()
-        if not email or email in existing_emails:
+        if not email:
             continue
-        manager_email = (mapped.get("manager_email") or "").strip().lower()
-        try:
-            statut, type_contrat = _status(_CSV_WORDS.get((mapped.get("statut") or "").strip().lower(), mapped.get("statut")),
-                                           _CSV_WORDS.get((mapped.get("type_contrat") or "").strip().lower(), mapped.get("type_contrat")))
-        except HTTPException:
-            unreadable += 1                             # a status it cannot read: the line is left out, and counted
-            continue
-
-        db.add(Personnel(
-            nom=mapped.get("nom", ""), prenom=mapped.get("prenom", ""),
-            email=email, fonction=mapped.get("fonction", ""),
-            departement=mapped.get("departement", ""),
-            statut=statut, type_contrat=type_contrat,
-            date_depart=_csv_departure(statut, mapped.get("date_depart")),
-            telephone=mapped.get("telephone", ""),
-            site=mapped.get("site", ""),
-            manager_email=manager_email,
-        ))
-        name = ((mapped.get("prenom") or "") + " " + (mapped.get("nom") or "")).strip()
-        await _sync_to_users(db, email, name)
-        existing_emails.add(email)
-        imported += 1
+        account = None
+        if any(mapped.get(k) for k in ("perimetre", "compte", "role")):
+            try:
+                account = _account({k: mapped.get(k) for k in ("perimetre", "compte", "role")})
+            except HTTPException:
+                unreadable += 1                         # an account it cannot read: the line is left out, and counted
+                continue
+            if owners.get(_account_key(account), email) != email:
+                unreadable += 1                         # another person's account
+                continue
+        p = people.get(email)
+        if p is None:
+            manager_email = (mapped.get("manager_email") or "").strip().lower()
+            try:
+                statut, type_contrat = _status(_CSV_WORDS.get((mapped.get("statut") or "").strip().lower(), mapped.get("statut")),
+                                               _CSV_WORDS.get((mapped.get("type_contrat") or "").strip().lower(), mapped.get("type_contrat")))
+            except HTTPException:
+                unreadable += 1                         # a status it cannot read: the line is left out, and counted
+                continue
+            p = Personnel(
+                nom=mapped.get("nom", ""), prenom=mapped.get("prenom", ""),
+                email=email, fonction=mapped.get("fonction", ""),
+                departement=mapped.get("departement", ""),
+                statut=statut, type_contrat=type_contrat,
+                date_depart=_csv_departure(statut, mapped.get("date_depart")),
+                telephone=mapped.get("telephone", ""),
+                site=mapped.get("site", ""),
+                manager_email=manager_email, comptes=[],
+            )
+            db.add(p)
+            name = ((mapped.get("prenom") or "") + " " + (mapped.get("nom") or "")).strip()
+            await _sync_to_users(db, email, name)
+            people[email] = p
+            touched[email] = p
+            imported += 1
+        # A person already there keeps what they hold: only an account is added.
+        held = list(p.comptes or [])
+        if account and all(_account_key(a) != _account_key(account) for a in held if isinstance(a, dict) and a.get("perimetre")):
+            if len(held) >= MAX_ACCOUNTS:
+                unreadable += 1
+                continue
+            p.comptes = held + [account]
+            owners[_account_key(account)] = email
+            touched[email] = p
+            accounts += 1
 
     await db.commit()
-    return {"imported": imported, "unreadable": unreadable}
+    for p in touched.values():
+        await db.refresh(p)
+    await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": _to_dict(p)} for p in touched.values()])
+    return {"imported": imported, "accounts": accounts, "unreadable": unreadable}
 
 
 # ── Internal endpoint for modules (service token) ──────────────
@@ -416,11 +538,13 @@ async def internal_create_personnel(request: Request, body: dict, db: AsyncSessi
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=409, detail="Email already exists in directory")
     statut, type_contrat = _status(body.get("statut"), body.get("type_contrat"))
+    comptes = _accounts(body.get("comptes") or [])
+    await _unique_accounts(db, comptes)
     p = Personnel(
         nom=body.get("nom", ""), prenom=body.get("prenom", ""),
         email=email, fonction=body.get("fonction", ""),
         departement=body.get("departement", ""), statut=statut, type_contrat=type_contrat,
-        date_depart=_departure(statut, body.get("date_depart")),
+        date_depart=_departure(statut, body.get("date_depart")), comptes=comptes,
         telephone=body.get("telephone", ""), site=body.get("site", ""),
         manager_email=manager_email,
     )

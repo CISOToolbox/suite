@@ -168,6 +168,7 @@ interface PilotPerson {
     statut?: string;         // recrutement | actif | inactif
     type_contrat?: string;   // interne | externe | alternant | stagiaire
     date_depart?: string | null;  // YYYY-MM-DD, an inactif's departure
+    comptes?: { perimetre: string; compte: string; role: string }[];  // the person's accounts (FEAT-74)
     telephone?: string;
     site?: string;
     manager_email?: string;
@@ -428,6 +429,8 @@ interface Window {
     _aiSuggestProjects?: () => void;
     _aiApplySuggestedPlan?: () => void;
     _dirAddPerson?: () => void;
+    _dirAccountAdd?: () => void;
+    _dirAccountRemove?: (i: any) => void;
     _dirEditPerson?: (idx: any) => void;
     _dirImportCsv?: () => void;
     _dirImportFromAccess?: () => void;

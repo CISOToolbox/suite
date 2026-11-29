@@ -21,6 +21,7 @@ from src.database import get_db
 from src.models import Application, Measure, PluginConfig, Review, ReviewEntry, ServiceAccount, SiUser, SyncJob, User
 from src.plugins import PLUGIN_REGISTRY
 from src.routes.auth_helpers import get_project_or_404
+from src.routes.si_users import account_index, by_account
 from src.upload_common import read_csv_upload, read_tabular_upload
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["reviews"])
@@ -63,6 +64,13 @@ def _norm_name(nom: str, prenom: str) -> str:
         return " ".join(s.lower().split())
     n, p = _n(nom), _n(prenom)
     return f"{n}|{p}" if n and p else ""
+
+
+async def _accounts_on_perimeter(db: AsyncSession, project_id, review: Review, si_users: list) -> dict:
+    """The project's users by their account name on the review's perimeter
+    (its name, any case): the accounts Pilot's directory holds for them."""
+    app = await db.get(Application, (project_id, review.application_id))
+    return account_index(si_users, app.nom if app is not None else "")
 
 
 def _entry_to_dict(e: ReviewEntry) -> dict:
@@ -189,10 +197,12 @@ async def import_csv(project_id: uuid.UUID, review_id: str, file: UploadFile, us
         "groups": "groups", "groupe": "groups", "groupes": "groups", "group": "groups",
     }
 
-    # Load SI users for email matching
+    # Load SI users for email matching, then by account name on the review's
+    # perimeter (a login with no address, as Pilot's directory holds it).
     si_result = await db.execute(select(SiUser).where(SiUser.project_id == project_id))
     si_users = si_result.scalars().all()
     email_to_si: dict[str, str] = {u.email.lower(): u.id for u in si_users if u.email}
+    on_perimeter = await _accounts_on_perimeter(db, project_id, review, si_users)
 
     # Get existing entries to compute next ID
     existing_result = await db.execute(
@@ -231,7 +241,8 @@ async def import_csv(project_id: uuid.UUID, review_id: str, file: UploadFile, us
         current_order += 1
         entry_id = f"{review_id}-E{max_num:03d}"
 
-        si_user_id = email_to_si.get(email_login.lower())
+        owner = by_account(on_perimeter, email_login)
+        si_user_id = email_to_si.get(email_login.lower()) or (owner.id if owner is not None else None)
         if si_user_id:
             matched += 1
         else:
@@ -433,6 +444,7 @@ async def _run_connector_import(project, review, pc, cls, config, db):
         _name_counts[k] = _name_counts.get(k, 0) + 1
         _name_first.setdefault(k, u)
     name_to_si: dict[str, SiUser] = {k: u for k, u in _name_first.items() if _name_counts[k] == 1}
+    on_perimeter = await _accounts_on_perimeter(db, project_id, review, si_users)
 
     # Load declared service accounts: if a connector user matches an
     # existing ServiceAccount (by identifier OR name), tag it as
@@ -506,7 +518,8 @@ async def _run_connector_import(project, review, pc, cls, config, db):
         if not email_key:
             continue
 
-        # Resolve the SI user: email first, then unambiguous nom+prenom
+        # Resolve the SI user: email first, then the account name on the
+        # review's perimeter, then unambiguous nom+prenom
         # (covers connectors whose reconstructed email differs from the
         # directory's real address but whose name matches).
         name_key = _norm_name(ur.nom, ur.prenom)
@@ -514,7 +527,8 @@ async def _run_connector_import(project, review, pc, cls, config, db):
         # connector payload, BEFORE the duplicate check. This way
         # re-running the import on an existing review refreshes the
         # last-login column even if all entries already exist.
-        matched_su = si_by_email.get(email_key) or (name_to_si.get(name_key) if name_key else None)
+        matched_su = (si_by_email.get(email_key) or by_account(on_perimeter, email_key, ur.raw_data)
+                      or (name_to_si.get(name_key) if name_key else None))
         if matched_su is not None and ur.last_login_at is not None:
             matched_su.last_login_at = ur.last_login_at
             matched_su.updated_at = datetime.now(timezone.utc)

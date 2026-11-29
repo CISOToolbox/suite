@@ -62,6 +62,9 @@ class Personnel(Base):
     # (FEAT-74); "" while nobody has said it in Pilot: a module then keeps its own.
     type_contrat = Column(String(20), nullable=False, default="", server_default=text("''"))
     date_depart = Column(String(10), nullable=True)               # YYYY-MM-DD, an inactif's departure
+    # [{perimetre, compte, role}] — the person's accounts (GitHub, an
+    # application…), broadcast to the modules with the person (FEAT-74).
+    comptes = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
     telephone = Column(String(50), nullable=True, default="")
     site = Column(String(255), nullable=True, default="")
     manager_email = Column(String(255), nullable=True, default="")
