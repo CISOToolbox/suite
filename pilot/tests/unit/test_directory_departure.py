@@ -126,3 +126,41 @@ async def test_retiring_an_entry_gives_the_rename_to_broadcast():
     assert change["personnel"]["date_depart"] == d.date.today().isoformat()
     fed = d.Personnel(id=d.uuid.uuid4(), email="a@m.example", statut="actif", sync_source="access")
     assert await d._retire_directory_entry(_FindDb(fed), "a@m.example") is None
+
+
+class _AccessDb:
+    """The directory Access pushes into: answers its people, takes new ones."""
+    def __init__(self, people):
+        self.people = people
+
+    async def execute(self, _query):
+        return _Rows(self.people)
+
+    def add(self, p):
+        self.people.append(p)
+
+    async def commit(self):
+        pass
+
+    async def refresh(self, _obj):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_a_departure_from_access_is_dated(monkeypatch):
+    async def noop(*a, **k):
+        pass
+    monkeypatch.setattr(d, "SERVICE_TOKEN", os.environ["SERVICE_TOKEN"])
+    monkeypatch.setattr(d, "_sync_to_users", noop)
+    monkeypatch.setattr(d, "_push_personnel_to_modules", noop)
+    known = d.Personnel(email="k@m.example", nom="", prenom="", statut="inactif", date_depart="2026-09-30", sync_source="access")
+    db = _AccessDb([known])
+    await d.internal_directory_from_access(_Request(), {"users": [
+        {"email": "a@m.example", "statut": "inactif", "date_depart": "2026-10-31"},     # Access gives it
+        {"email": "b@m.example", "statut": "inactif", "date_depart": ""},               # nobody does: today
+        {"email": "k@m.example", "statut": "inactif"},                                  # Pilot holds one: kept
+        {"email": "c@m.example", "statut": "actif", "date_depart": "2026-10-31"},       # present: none
+    ]}, db=db)
+    dates = {p.email: p.date_depart for p in db.people}
+    assert dates == {"k@m.example": "2026-09-30", "a@m.example": "2026-10-31",
+                     "b@m.example": d.date.today().isoformat(), "c@m.example": None}

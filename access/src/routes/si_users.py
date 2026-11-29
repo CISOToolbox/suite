@@ -71,6 +71,16 @@ _VALID_STATUTS = {"recrutement", "actif", "inactif"}
 _VALID_TYPES = {"interne", "externe", "alternant", "stagiaire"}
 
 
+_RETIRED = re.compile(r"^(.+)\.deleted-[0-9a-f]{12}\.invalid$")
+
+
+def retired_address(email: str) -> str | None:
+    """The address a directory entry had before Pilot retired it (a deleted
+    account: renamed `<address>.deleted-<id>.invalid`), or None."""
+    m = _RETIRED.match((email or "").strip().lower())
+    return m.group(1) if m else None
+
+
 def pilot_status(person: dict, current: tuple[str, str] = ("actif", "interne")) -> tuple[str, str]:
     """The status and contract type of a person sent by Pilot, in Access's
     columns: the same words on both sides. A value Access does not know
@@ -377,6 +387,7 @@ async def sync_si_users_from_pilot(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 PILOT_URL.rstrip("/") + "/api/internal/directory",
+                params={"include_inactive": "true"},      # a departure in Pilot reaches Access too
                 headers={"X-Service-Token": SERVICE_TOKEN},
             )
             if not resp.is_success:
@@ -409,14 +420,27 @@ async def sync_si_users_from_pilot(
     created = 0
     updated = 0
     skipped = 0
+    departed = 0
     for p in personnel:
         email = (p.get("email") or "").strip()
         if not email:
             skipped += 1
             continue
         key = email.lower()
+        original = retired_address(key)
+        if original is not None:
+            # An account deleted in Pilot whose broadcast did not arrive: the
+            # person left; the address Access matches accounts by stays.
+            su = by_email.get(original)
+            if su is not None and (su.sync_source or "") != "hr_generic" and su.statut != "inactif":
+                su.statut = "inactif"
+                su.updated_at = datetime.now(timezone.utc)
+                updated += 1
+            continue
         if key in by_email:
             su = by_email[key]
+            if (su.sync_source or "") == "hr_generic":
+                continue                                # the HR connector owns this identity
             changed = False
             # Only fill in empty fields or refresh name/fonction from Pilot
             if p.get("nom") and su.nom != p["nom"]:
@@ -434,9 +458,12 @@ async def sync_si_users_from_pilot(
                 su.updated_at = datetime.now(timezone.utc)
                 updated += 1
         else:
+            statut, contrat = pilot_status(p)
+            if statut == "inactif":                     # already left: nobody new to create
+                departed += 1
+                continue
             max_num += 1
             max_order += 1
-            statut, contrat = pilot_status(p)
             db.add(SiUser(
                 project_id=project_id,
                 id=f"USR-{max_num:03d}",
@@ -458,6 +485,7 @@ async def sync_si_users_from_pilot(
         "created": created,
         "updated": updated,
         "skipped": skipped,
+        "departed": departed,                           # already left in Pilot, unknown here: not created
     }
 
 

@@ -62,6 +62,20 @@ async def _fetch_pilot_directory() -> list[dict]:
     return []
 
 
+def departure_for_pilot(su) -> str:
+    """The departure date Access can give Pilot for a user who left: the
+    contract end date once it is past (a planned date still ahead is not a
+    departure), else nothing — Pilot then dates the departure itself."""
+    if (su.statut or "") != "inactif":
+        return ""
+    from datetime import date
+    try:
+        end = date.fromisoformat((su.date_fin_contrat or "").strip()[:10])
+    except ValueError:
+        return ""                                       # not a date: Pilot dates the departure
+    return end.isoformat() if end <= date.today() else ""
+
+
 def siuser_to_pilot_dict(su) -> dict:
     """Map an Access SiUser to Pilot's directory schema."""
     return {
@@ -70,6 +84,7 @@ def siuser_to_pilot_dict(su) -> dict:
         "fonction": su.fonction or "", "departement": su.equipe or "",
         "statut": su.statut or "actif",                  # the same words in Pilot (FEAT-74)
         "type_contrat": su.type_compte or "interne",
+        "date_depart": departure_for_pilot(su),
         "manager_email": su.manager_email or "",
     }
 

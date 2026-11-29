@@ -34,6 +34,7 @@ _registerTranslations("en", {
     "user.account_active": "Active",
     "user.account_disabled": "Disabled",
     "user.sync_pilot": "Sync Pilot",
+    "user.sync_pilot_departed": "{n} person(s) who already left Pilot's directory not created here",
     "user.sync_pilot_tooltip": "Import/update from Pilot directory",
     "user.sync_pilot_confirm_title": "Sync from Pilot",
     "user.sync_pilot_confirm_body": "Pilot directory users will be imported or updated (first name, last name, role). Existing compliance flags are preserved. Continue?",

@@ -231,6 +231,7 @@ interface AccessPilotSyncResult {
     updated: number;
     skipped: number;
     total_pilot: number;
+    departed?: number;       // already left in Pilot, unknown here: not created
 }
 
 interface AccessCsvImportResult {
