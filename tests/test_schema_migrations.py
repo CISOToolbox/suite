@@ -98,7 +98,18 @@ check("access FEAT-74: ancien -> inactif, salarie -> interne, prestataire -> ext
 _a74b = {"meta": {"schema_rev": 1}, "si_users": [{"id": "U"}, {"statut": ["x"], "type_compte": None}]}
 sm.migrate_blob("access", _a74b)
 check("access FEAT-74: absent or unexpected values are left as they are",
-      _a74b["si_users"] == [{"id": "U"}, {"statut": ["x"], "type_compte": None}])
+      _a74b["si_users"] == [{"id": "U", "comptes": []}, {"statut": ["x"], "type_compte": None, "comptes": []}])
+
+# 7. FEAT-74 lot 4: a rev<=2 Access export's users hold no account yet; one a
+# file already gives is kept.
+_a743 = json.loads((FIXTURES / "access" / "rev2.json").read_text())
+sm.migrate_blob("access", _a743)
+check("access FEAT-74 lot 4: users get an empty comptes",
+      all(u["comptes"] == [] for u in _a743["si_users"]))
+_a743b = {"meta": {"schema_rev": 2}, "si_users": [{"comptes": [{"perimetre": "GitHub", "compte": "x", "role": ""}]}]}
+sm.migrate_blob("access", _a743b)
+check("access FEAT-74 lot 4: accounts a file gives are kept",
+      _a743b["si_users"][0]["comptes"] == [{"perimetre": "GitHub", "compte": "x", "role": ""}])
 
 print("=" * 60)
 if FAILS:

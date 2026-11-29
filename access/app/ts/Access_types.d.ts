@@ -21,6 +21,9 @@ type AccessSiUser = {
     fonction: string;
     /** Team / department (free text). */
     equipe?: string;
+    /** The accounts Pilot's directory holds for the person — read-only here;
+     *  a review's account is matched to its user by its name on the perimeter. */
+    comptes?: { perimetre: string; compte: string; role: string }[];
     /** Planned contract end date (ISO). Required for every contract but interne. */
     date_fin_contrat?: string;
     /** Email of the user's manager (hierarchy). */

@@ -67,6 +67,7 @@ def _si_user_to_dict(u: SiUser) -> dict:
         "equipe": u.equipe or "",
         "date_fin_contrat": u.date_fin_contrat or "",
         "manager_email": u.manager_email or "",
+        "comptes": list(u.comptes or []),
         "politique_validee": u.politique_validee or False,
         "politique_date": u.politique_date or "",
         "politique_justification": u.politique_justification or "",
@@ -283,7 +284,9 @@ def _enforce_blob_locks(stored: dict, data: dict, closer: str, can_delete: bool 
       ``closed_by`` are server-assigned, never read from the body (an open
       review carries neither);
     - a Pilot-managed SiUser keeps its stored identity fields and its
-      ``sync_source``.
+      ``sync_source``;
+    - a user keeps the accounts Pilot gave them (read-only in Access); a user
+      the blob adds comes with none (only Pilot gives accounts).
 
     ``stored`` is ``_reconstruct_data`` before the write; returns the blob to
     decompose.
@@ -319,11 +322,13 @@ def _enforce_blob_locks(stored: dict, data: dict, closer: str, can_delete: bool 
         raise HTTPException(status_code=409, detail="A closed review cannot be deleted: " + ", ".join(dropped))
     out["reviews"] = reviews
 
-    pilot_users = {u["id"]: u for u in stored.get("si_users") or [] if u.get("sync_source") == "pilot"}
+    stored_users = {u["id"]: u for u in stored.get("si_users") or []}
     users = []
     for u in data.get("si_users") or []:
-        before = pilot_users.get(u.get("id")) if isinstance(u, dict) else None
-        if before is not None:
+        before = stored_users.get(u.get("id")) if isinstance(u, dict) else None
+        if isinstance(u, dict):
+            u = dict(u, comptes=(before.get("comptes") or []) if before is not None else [])
+        if before is not None and before.get("sync_source") == "pilot":
             u = dict(u, sync_source="pilot", **{f: before[f] for f in PILOT_LOCKED_FIELDS})
         users.append(u)
     out["si_users"] = users
@@ -338,7 +343,7 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
         created_date=meta.get("created", ""),
     ))
 
-    from src.routes.si_users import _CSV_STATUT_MAP, _CSV_TYPE_MAP
+    from src.routes.si_users import _CSV_STATUT_MAP, _CSV_TYPE_MAP, pilot_accounts
     for i, u in enumerate(data.get("si_users") or []):
         # The former words (ancien, salarie, prestataire, employe) still read
         # right: a stale tab or an older export may send them.
@@ -355,6 +360,7 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
             equipe=_s(u.get("equipe", "")),
             date_fin_contrat=_s(u.get("date_fin_contrat", "")),
             manager_email=_s(u.get("manager_email", "")),
+            comptes=pilot_accounts(u) or [],
             politique_validee=bool(u.get("politique_validee")),
             politique_date=_s(u.get("politique_date", "")),
             politique_justification=_s(u.get("politique_justification", ""))[:2000],

@@ -2137,13 +2137,93 @@ function _doRenderDirectory(c: HTMLElement) {
 // Open the unified ct_modal for creating or editing a Pilot personnel.
 // On Save : POST (new) or PATCH (existing) then refresh the directory.
 // On Delete (edit only) : confirms then DELETE.
+// The accounts of the person in the window (FEAT-74): a perimeter (GitHub, an
+// application…), the account name on it, an optional role. Saved with the
+// person and broadcast to the modules, which read them (Compliance GH-04,
+// Access reviews).
+type DirAccount = { perimetre: string; compte: string; role: string };
+var _dirAccounts: DirAccount[] = [];
+
+/** The perimeters to pick from: GitHub (Compliance's GH-04 looks for it under
+ *  that exact name), then those already given to an account of the directory. */
+function _dirPerimeters(): string[] {
+    var seen: Record<string, string> = { github: "GitHub" };
+    _directory.concat([{ comptes: _dirAccounts }]).forEach(function(x: any) {
+        (x.comptes || []).forEach(function(a: DirAccount) { if (a && a.perimetre && !seen[a.perimetre.toLowerCase()]) seen[a.perimetre.toLowerCase()] = a.perimetre; });
+    });
+    return Object.keys(seen).sort().map(function(k) { return seen[k]; });
+}
+
+function _dirAccountsTable(): string {
+    if (!_dirAccounts.length) return '<p class="fs-xs text-muted">' + esc(t("pilot.directory.no_account")) + '</p>';
+    return '<table class="fs-xs"><thead><tr><th>' + esc(t("pilot.directory.col_perimeter")) + '</th><th>' + esc(t("pilot.directory.col_account"))
+         + '</th><th>' + esc(t("pilot.directory.col_account_role")) + '</th><th></th></tr></thead><tbody>'
+         + _dirAccounts.map(function(a, i) {
+               return '<tr data-account="' + esc(a.perimetre + "/" + a.compte) + '"><td class="fw-600">' + esc(a.perimetre) + '</td><td class="ct-mono">' + esc(a.compte)
+                    + '</td><td>' + esc(a.role || "—") + '</td><td><button type="button" class="ct-btn" data-variant="danger" data-size="xs" data-icon title="'
+                    + esc(t("pilot.directory.remove_account")) + '" aria-label="' + esc(t("pilot.directory.remove_account")) + '" data-click="_dirAccountRemove" data-args=\'' + _da(i) + '\'>'
+                    + _icon("trash", 14) + '</button></td></tr>';
+           }).join("")
+         + '</tbody></table>';
+}
+
+/** The accounts part of the window: the list, then a line to add one. */
+function _dirAccountsHtml(): string {
+    return '<h4 class="ct-mt-3">' + esc(t("pilot.directory.accounts")) + '</h4>'
+         + '<div id="pdm-accounts">' + _dirAccountsTable() + '</div>'
+         + '<div class="ct-form-grid ct-mt-2">'
+         + '<div class="ct-form-row"><label for="pdm-acc-perimetre">' + esc(t("pilot.directory.col_perimeter")) + '</label>'
+         + '<input type="text" id="pdm-acc-perimetre" list="pdm-perimeters" autocomplete="off"><datalist id="pdm-perimeters">'
+         + _dirPerimeters().map(function(x) { return '<option value="' + esc(x) + '"></option>'; }).join("") + '</datalist></div>'
+         + '<div class="ct-form-row"><label for="pdm-acc-compte">' + esc(t("pilot.directory.col_account")) + '</label>'
+         + '<input type="text" id="pdm-acc-compte" class="ct-mono" autocomplete="off" autocapitalize="off" spellcheck="false"></div>'
+         + '<div class="ct-form-row"><label for="pdm-acc-role">' + esc(t("pilot.directory.col_account_role")) + '</label>'
+         + '<input type="text" id="pdm-acc-role" autocomplete="off"></div>'
+         + '<div class="ct-form-row ct-flex ct-justify-end"><button type="button" class="ct-btn" data-size="sm" data-click="_dirAccountAdd">'
+         + esc(t("pilot.directory.add_account")) + '</button></div>'
+         + '</div><div id="pdm-acc-error" class="fs-xs ct-text-critical" role="alert"></div>';
+}
+
+function _dirInputValue(id: string): string {
+    var el = document.getElementById(id) as HTMLInputElement | null;
+    return el ? el.value.trim() : "";
+}
+
+/** The add line joins the list and empties; false, with the reason, when it
+ *  cannot. An empty line is fine. */
+function _dirAccountAdd(): boolean {
+    var acc: DirAccount = { perimetre: _dirInputValue("pdm-acc-perimetre"), compte: _dirInputValue("pdm-acc-compte"), role: _dirInputValue("pdm-acc-role") };
+    var slot = document.getElementById("pdm-acc-error");
+    var say = function(key: string) { if (slot) slot.textContent = key ? t(key) : ""; return !key; };
+    if (!acc.perimetre && !acc.compte && !acc.role) return say("");
+    if (!acc.perimetre || !acc.compte) return say("pilot.directory.account_required");
+    if (acc.perimetre.indexOf(",") >= 0 || acc.perimetre.indexOf(" - ") >= 0) return say("pilot.directory.perimeter_chars");
+    // the same name in another case is the existing perimeter
+    var same = _dirPerimeters().find(function(x) { return x.toLowerCase() === acc.perimetre.toLowerCase(); });
+    if (same) acc.perimetre = same;
+    if (_dirAccounts.some(function(a) { return a.perimetre.toLowerCase() === acc.perimetre.toLowerCase() && a.compte.toLowerCase() === acc.compte.toLowerCase(); }))
+        return say("pilot.directory.account_twice");
+    _dirAccounts.push(acc);
+    ["pdm-acc-perimetre", "pdm-acc-compte", "pdm-acc-role"].forEach(function(id) { var el = document.getElementById(id) as HTMLInputElement | null; if (el) el.value = ""; });
+    var list = document.getElementById("pdm-accounts");
+    if (list) list.innerHTML = _dirAccountsTable();
+    return say("");
+}
+window._dirAccountAdd = function() { _dirAccountAdd(); };
+window._dirAccountRemove = function(i: any) {
+    _dirAccounts.splice(parseInt(i), 1);
+    var list = document.getElementById("pdm-accounts");
+    if (list) list.innerHTML = _dirAccountsTable();
+};
+
 function _dirOpenPersonModal(idx: number | null) {
     var isNew = (idx === null || idx === undefined);
-    var p = isNew ? { nom: "", prenom: "", email: "", fonction: "", departement: "", statut: "actif", type_contrat: "", date_depart: "", telephone: "", site: "", manager_email: "" } : (_directory[idx!] || {});
+    var p = isNew ? { nom: "", prenom: "", email: "", fonction: "", departement: "", statut: "actif", type_contrat: "", date_depart: "", telephone: "", site: "", manager_email: "", comptes: [] } : (_directory[idx!] || {});
     var title = isNew ? t("pilot.directory.new_person") : ((p.prenom + " " + p.nom).trim() || p.email || t("pilot.directory.person"));
     // Read-only when fed from Access (HR connector). Identities flow
     // Access → Pilot only; editing/deleting here is disabled.
     var locked = !isNew && p.sync_source === "access";
+    _dirAccounts = ((p.comptes || []) as DirAccount[]).map(function(a) { return { perimetre: a.perimetre, compte: a.compte, role: a.role || "" }; });
 
     var body = '<div class="ct-tprm-form" style="border:none;padding:0">';
     if (locked) {
@@ -2173,15 +2253,12 @@ function _dirOpenPersonModal(idx: number | null) {
     } else {
         body += '<div class="ct-form-row"><label for="pdm-manager">' + esc(t("pilot.directory.field_manager")) + '</label><div id="pdm-manager-slot"></div></div>';
     }
+    // The accounts are not HR's: entered here, even for a person fed by Access.
+    body += _dirAccountsHtml();
     body += '</div>';
 
     var buttons: CtModalButton[] = [];
-    if (locked) {
-        // Read-only: just a close button, no save/delete.
-        ct_modal.open({ title: title, body: body, size: "md", buttons: [{ id: "cancel", label: t("pilot.action.close") }] });
-        return;
-    }
-    if (!isNew) {
+    if (!isNew && !locked) {
         buttons.push({
             id: "delete", label: t("pilot.action.delete"), danger: true,
             result: function() {
@@ -2206,7 +2283,10 @@ function _dirOpenPersonModal(idx: number | null) {
     buttons.push({
         id: "save", label: t("pilot.action.save"), primary: true,
         result: function() {
-            var data: Record<string, string> = {};
+            // An account left on the add line is saved with the person, not dropped.
+            if (!_dirAccountAdd()) return false;
+            if (locked) return { comptes: _dirAccounts };       // the identity is Access's
+            var data: Record<string, any> = {};
             ["nom","prenom","email","fonction","departement","statut","type_contrat","date_depart","telephone","site"].forEach(function(k) {
                 var el = document.getElementById("pdm-" + k) as HTMLInputElement | HTMLSelectElement | null;
                 data[k] = el ? (el.value || "") : "";
@@ -2222,6 +2302,7 @@ function _dirOpenPersonModal(idx: number | null) {
                 return x.email !== p.email && (((x.prenom + " " + x.nom).trim() === mgrLabel) || (!!x.email && String(x.email).toLowerCase() === mgrLabel.toLowerCase()));
             });
             data.manager_email = mgrPerson ? (mgrPerson.email || "") : mgrLabel;
+            data.comptes = _dirAccounts;
             return data;
         }
     });
@@ -2300,6 +2381,7 @@ window._dirImportCsv = function() {
             .then(function(r) { return r.json(); })
             .then(function(result) {
                 showStatus(t("pilot.directory.imported_n", { n: result.imported })
+                    + (result.accounts ? " — " + t("pilot.directory.import_accounts", { n: result.accounts }) : "")
                     + (result.unreadable ? " — " + t("pilot.directory.import_unreadable", { n: result.unreadable }) : ""));
                 _renderPanel();
             }).catch(function(e) { showStatus(e.message, true); });

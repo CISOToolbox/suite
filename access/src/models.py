@@ -101,6 +101,10 @@ class SiUser(Base):
     # Hierarchy: email of the user's manager. Used to authorize who may edit
     # this user's requested entitlements (manager chain), see FEAT-15.
     manager_email = Column(String(255), nullable=False, default="", server_default="")
+    # [{perimetre, compte, role}] — the accounts Pilot's directory holds for the
+    # person (FEAT-74). Read-only here: they match a review's account to its
+    # user by its name on the review's perimeter.
+    comptes = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
 
     # Compliance proofs — uniform shape: boolean + date + justification.
     politique_validee = Column(Boolean, nullable=False, default=False)

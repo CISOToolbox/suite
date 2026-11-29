@@ -81,6 +81,71 @@ def retired_address(email: str) -> str | None:
     return m.group(1) if m else None
 
 
+MAX_ACCOUNTS = 100
+
+
+def pilot_accounts(person: dict) -> list[dict] | None:
+    """The accounts Pilot gives a person, `[{perimetre, compte, role}]`,
+    capped to what Pilot itself accepts; one that is not an account is left
+    out. None when Pilot sends none (a Pilot that does not hold accounts):
+    the user keeps theirs."""
+    given = person.get("comptes") if isinstance(person, dict) else None
+    if not isinstance(given, list):
+        return None
+    out = []
+    for a in given[:MAX_ACCOUNTS]:
+        if not isinstance(a, dict):
+            continue
+        acc = {"perimetre": _clean_line(a.get("perimetre"), 100), "compte": _clean_line(a.get("compte"), 255),
+               "role": _clean_line(a.get("role"), 255)}
+        if acc["perimetre"] and acc["compte"]:
+            out.append(acc)
+    return out
+
+
+def _clean_line(value: object, limit: int) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+# GitHub's address for a member who keeps theirs private: `<login>@…` or
+# `<id>+<login>@users.noreply.github.com`.
+_GITHUB_NOREPLY = re.compile(r"^(?:\d+\+)?([^@\s]+)@users\.noreply\.github\.com$")
+
+
+def account_names(identifier: str, raw: dict | None = None) -> list[str]:
+    """The names a review's account may go by on its perimeter, lowercase:
+    the login a connector gives (`raw_data["login"]`), the identifier
+    itself, and the login inside a GitHub no-reply address."""
+    names = []
+    login = (raw or {}).get("login") if isinstance(raw, dict) else None
+    for name in (login, identifier):
+        name = str(name or "").strip().lower()
+        if name and name not in names:
+            names.append(name)
+        m = _GITHUB_NOREPLY.match(name)
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+    return names
+
+
+def by_account(index: dict, identifier: str, raw: dict | None = None):
+    """The user `index` (account_index) holds under one of the account's names, or None."""
+    return next((index[n] for n in account_names(identifier, raw) if n in index), None)
+
+
+def account_index(users: list, perimeter: str) -> dict:
+    """The users by their account name on `perimeter` (any case): how a
+    review's account with no address (a GitHub login) finds its user. A
+    name two users hold matches neither."""
+    p = (perimeter or "").strip().lower()
+    owners: dict = {}
+    for u in users:
+        for a in u.comptes or []:
+            if isinstance(a, dict) and str(a.get("perimetre") or "").strip().lower() == p and a.get("compte"):
+                owners.setdefault(str(a["compte"]).strip().lower(), set()).add(u)
+    return {login: next(iter(us)) for login, us in owners.items() if len(us) == 1}
+
+
 def pilot_status(person: dict, current: tuple[str, str] = ("actif", "interne")) -> tuple[str, str]:
     """The status and contract type of a person sent by Pilot, in Access's
     columns: the same words on both sides. A value Access does not know
@@ -437,11 +502,18 @@ async def sync_si_users_from_pilot(
                 su.updated_at = datetime.now(timezone.utc)
                 updated += 1
             continue
+        accounts = pilot_accounts(p)
         if key in by_email:
             su = by_email[key]
+            # The accounts are Pilot's, even on a row the HR connector holds.
+            changed = accounts is not None and list(su.comptes or []) != accounts
+            if changed:
+                su.comptes = accounts
             if (su.sync_source or "") == "hr_generic":
+                if changed:
+                    su.updated_at = datetime.now(timezone.utc)
+                    updated += 1
                 continue                                # the HR connector owns this identity
-            changed = False
             # Only fill in empty fields or refresh name/fonction from Pilot
             if p.get("nom") and su.nom != p["nom"]:
                 su.nom = p["nom"]; changed = True
@@ -473,6 +545,7 @@ async def sync_si_users_from_pilot(
                 email=email,
                 fonction=p.get("fonction") or "",
                 statut=statut, type_compte=contrat,
+                comptes=accounts or [],
                 sync_source="pilot",
             ))
             created += 1
@@ -649,5 +722,6 @@ def _to_dict(u: SiUser) -> dict:
         "nda_justification": u.nda_justification or "",
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else "",
         "account_enabled": u.account_enabled,
+        "comptes": list(u.comptes or []),
         "sync_source": u.sync_source or "",
     }

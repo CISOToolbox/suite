@@ -816,9 +816,20 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
         # reserved .invalid TLD and marked inactif. Access keeps the address its
         # connectors match accounts by, marks the person inactif, and creates
         # nobody in the projects that did not know them (FEAT-74 lot 3b).
-        from src.routes.si_users import retired_address
+        from src.routes.si_users import pilot_accounts, retired_address
         retired = bool(old_email) and retired_address(email) is not None
+        # The accounts are Pilot's even on a row the HR connector holds (HR
+        # does not know them); None: a Pilot that sends none, nothing changes.
+        accounts = None if retired else pilot_accounts(p)
+        # A person Access itself feeds to Pilot (HR connector): Pilot sends
+        # back only what it adds, the accounts — no identity, nobody created.
+        fed_by_access = str(p.get("sync_source") or "") == "access"
         for su in rows:
+            if accounts is not None and list(su.comptes or []) != accounts:
+                su.comptes = accounts
+                touched_projects.add(su.project_id)
+            if fed_by_access:
+                continue
             if retired:
                 # A departure, not an identity change: it reaches every row
                 # but those the HR connector owns (HR says who left), and the
@@ -854,7 +865,7 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
             proj_query = proj_query.where(Project.id.in_(requested_pids))
         projects_result = await db.execute(proj_query)
         # Nobody is created who has already left: a departure updates the users Access knows.
-        target_projects = ([] if retired or new_statut == "inactif"
+        target_projects = ([] if retired or fed_by_access or new_statut == "inactif"
                            else [pr for pr in projects_result.scalars().all() if pr.id not in existing_pids])
 
         if target_projects:
@@ -889,6 +900,7 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
                     email=email_val,
                     fonction=fonction_val,
                     statut=new_statut, type_compte=new_contrat,
+                    comptes=accounts or [],
                     sync_source="pilot",
                 ))
                 touched_projects.add(proj.id)

@@ -16,7 +16,7 @@ window.CT_CONFIG = {
 // FEAT-74 — rev 2: a user's status and contract type take the words of Pilot's
 // directory (ancien → inactif, salarie → interne, prestataire → externe).
 // Python twin: schema_migrations._access_1_to_2.
-window.SCHEMA_REV = 2;
+window.SCHEMA_REV = 3;
 window.SCHEMA_MIGRATIONS = {
     1: function(data: any) {
         var statut: Record<string, string> = { ancien: "inactif" };
@@ -25,6 +25,12 @@ window.SCHEMA_MIGRATIONS = {
             if (!u) return;
             if (statut[u.statut]) u.statut = statut[u.statut];
             if (type[u.type_compte]) u.type_compte = type[u.type_compte];
+        });
+    },
+    // FEAT-74 lot 4: a user holds the accounts Pilot gives them; none before.
+    2: function(data: any) {
+        ((data && data.si_users) || []).forEach(function(u: any) {
+            if (u && !Array.isArray(u.comptes)) u.comptes = [];
         });
     },
 };
@@ -767,6 +773,20 @@ function renderUserDetail(): string {
         h += '</div>';
     }
     h += '</div>';
+    // Accounts — Pilot's (FEAT-74), read-only: they match a review's account
+    // with no address (a GitHub login) to this user.
+    h += '<div class="form-section">' + t("user.accounts") + '</div>';
+    var accounts = u.comptes || [];
+    if (!accounts.length) {
+        h += '<p class="fs-xs text-muted">' + esc(t("user.accounts_none")) + '</p>';
+    } else {
+        h += '<table class="fs-xs" id="user-accounts"><thead><tr><th>' + esc(t("user.accounts_perimeter")) + '</th><th>' + esc(t("user.accounts_account"))
+           + '</th><th>' + esc(t("user.accounts_role")) + '</th></tr></thead><tbody>'
+           + accounts.map(function(a) {
+                 return '<tr><td class="fw-600">' + esc(a.perimetre) + '</td><td class="ct-mono">' + esc(a.compte) + '</td><td>' + esc(a.role || "—") + '</td></tr>';
+             }).join("") + '</tbody></table>';
+        h += '<p class="fs-xs text-muted">' + esc(t("user.accounts_hint")) + '</p>';
+    }
     // Requested entitlements (loaded async from a dedicated API, never blob).
     h += '<div class="form-section">' + t("user.entitlements") + '</div>';
     h += '<div id="user-entitlements">' + esc(t("user.ent_loading")) + '</div>';
