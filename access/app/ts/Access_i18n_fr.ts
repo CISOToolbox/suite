@@ -36,6 +36,7 @@ _registerTranslations("fr", {
     "user.account_active": "Actif",
     "user.account_disabled": "Désactivé",
     "user.sync_pilot": "Sync Pilot",
+    "user.sync_pilot_departed": "{n} personne(s) déjà partie(s) de l'annuaire de Pilot non créée(s) ici",
     "user.sync_pilot_tooltip": "Importer/mettre a jour depuis l'annuaire Pilot",
     "user.sync_pilot_confirm_title": "Synchroniser depuis Pilot",
     "user.sync_pilot_confirm_body": "Les utilisateurs de l'annuaire Pilot seront importes ou mis a jour (nom, prenom, fonction). Les flags de conformite existants ne sont pas ecrases. Continuer ?",

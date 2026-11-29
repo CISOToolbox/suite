@@ -465,6 +465,11 @@ async def internal_directory_from_access(request: Request, body: dict, db: Async
             skipped += 1
             continue
         p = by_email.get(email)
+        # The departure Access gives (a past contract end), else the one Pilot
+        # already holds, else today: a person Access says left is dated.
+        fields["date_depart"] = (_csv_departure(fields["statut"], e.get("date_depart"))
+                                 or (p.date_depart if p is not None and fields["statut"] == "inactif" else None)
+                                 or (date.today().isoformat() if fields["statut"] == "inactif" else None))
         if p:
             for k, v in fields.items():
                 setattr(p, k, v)

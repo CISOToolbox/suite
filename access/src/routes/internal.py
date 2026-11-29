@@ -359,6 +359,7 @@ async def internal_referential(request: Request, db: AsyncSession = Depends(get_
     ('Importer depuis Access' button). Service-token protected.
     """
     _check_service_token(request)
+    from src.routes.directory_proxy import departure_for_pilot
     result = await db.execute(select(SiUser).order_by(SiUser.updated_at))
     by_email: dict[str, dict] = {}
     for su in result.scalars().all():
@@ -373,6 +374,7 @@ async def internal_referential(request: Request, db: AsyncSession = Depends(get_
             "departement": su.equipe or "",
             "statut": su.statut or "actif",
             "type_contrat": su.type_compte or "interne",
+            "date_depart": departure_for_pilot(su),
             "manager_email": su.manager_email or "",
         }
     return list(by_email.values())
@@ -810,7 +812,22 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
         email_val = str(p.get("email") or "")[:255]
         fonction_val = str(p.get("fonction") or "")[:255]
         existing_pids = {su.project_id for su in rows}
+        # Pilot retired the entry of a deleted account: renamed under the
+        # reserved .invalid TLD and marked inactif. Access keeps the address its
+        # connectors match accounts by, marks the person inactif, and creates
+        # nobody in the projects that did not know them (FEAT-74 lot 3b).
+        from src.routes.si_users import retired_address
+        retired = bool(old_email) and retired_address(email) is not None
         for su in rows:
+            if retired:
+                # A departure, not an identity change: it reaches every row
+                # but those the HR connector owns (HR says who left), and the
+                # row keeps its provenance (an awareness connector marks the
+                # rows it matched "connector").
+                if (su.sync_source or "") != "hr_generic":
+                    su.statut = "inactif"
+                    touched_projects.add(su.project_id)
+                continue
             # One-directional guard: never let a Pilot push overwrite an
             # identity OWNED by Access (fed by the HR connector or imported).
             # Those flow Access → Pilot only; Pilot must not clobber them back.
@@ -836,7 +853,9 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
         if requested_pids is not None:
             proj_query = proj_query.where(Project.id.in_(requested_pids))
         projects_result = await db.execute(proj_query)
-        target_projects = [pr for pr in projects_result.scalars().all() if pr.id not in existing_pids]
+        # Nobody is created who has already left: a departure updates the users Access knows.
+        target_projects = ([] if retired or new_statut == "inactif"
+                           else [pr for pr in projects_result.scalars().all() if pr.id not in existing_pids])
 
         if target_projects:
             target_ids = {pr.id for pr in target_projects}

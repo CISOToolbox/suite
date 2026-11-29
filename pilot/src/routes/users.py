@@ -149,8 +149,9 @@ async def delete_user(user_id: uuid.UUID, user: User = Depends(get_current_user)
         await db.execute(delete(NotificationPrefs).where(NotificationPrefs.user_id == target.id))
         await db.commit()
         if retired:
-            # Not to Access, which keeps its own identities (FEAT-74 lot 3).
-            await _push_personnel_to_modules(db, retired, exclude_module="access")
+            # Access marks the person inactif and keeps the address its
+            # connectors match accounts by (FEAT-74 lot 3b).
+            await _push_personnel_to_modules(db, retired)
     report = await _delete_user_in_modules(email, db)
     # A module that did not confirm keeps its row: the account stays, pending,
     # rather than claiming a clean deletion.

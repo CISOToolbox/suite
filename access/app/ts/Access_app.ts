@@ -529,7 +529,8 @@ window.syncUsersFromPilot = function() {
                     .replace("{created}", String(r.created))
                     .replace("{updated}", String(r.updated))
                     .replace("{skipped}", String(r.skipped))
-                    .replace("{total}", String(r.total_pilot)));
+                    .replace("{total}", String(r.total_pilot))
+                    + (r.departed ? " — " + t("user.sync_pilot_departed").replace("{n}", String(r.departed)) : ""));
                 // Reload D via the shared guard to avoid clobbering a
                 // concurrent live-reload (focus/polling).
                 _reloadProjectData();
