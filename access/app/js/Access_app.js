@@ -400,23 +400,6 @@ function renderDashboard() {
         h += '<div class="dash-gauge">' + window._svgGauge(compPol, 100, { size: 100, color: gTone(compPol) }) + '<div class="ct-text-meta ct-muted">' + esc(t("user.politique_validee")) + '</div></div>';
         h += '<div class="dash-gauge">' + window._svgGauge(compMfa, 100, { size: 100, color: gTone(compMfa) }) + '<div class="ct-text-meta ct-muted">' + esc(t("user.mfa_active")) + '</div></div>';
         h += '</div></div>';
-        // IdP account state (FEAT-16 field); null = the IdP never reported.
-        var accOn = 0, accOff = 0, accUnk = 0;
-        D.si_users.forEach(function (u) {
-            if (u.account_enabled === true)
-                accOn++;
-            else if (u.account_enabled === false)
-                accOff++;
-            else
-                accUnk++;
-        });
-        h += '<div class="dash-chart-card" data-chart="accounts"><h3 class="ct-text-data">' + t("dashboard.accounts_state") + '</h3>';
-        h += window._svgDonut({ center_label: D.si_users.length, segments: [
-                { label: t("dashboard.acct_active"), value: accOn, color: "green" },
-                { label: t("dashboard.acct_disabled"), value: accOff, color: "gray" },
-                { label: t("dashboard.acct_unknown"), value: accUnk, color: "dark" }
-            ] }, { size: 124, thickness: 18 });
-        h += '</div>';
     }
     if (D.applications.length) {
         // Known types first, then any legacy value so the centre total always
@@ -529,19 +512,6 @@ function renderUserList() {
                 render: function (u) { return esc(_statusLabel(u.statut)); } },
             { key: "fonction", label: t("user.fonction"),
                 render: function (u) { return '<span>' + esc(u.fonction) + '</span>'; } },
-            { key: "last_login_at", label: t("user.last_login"), width: "150px",
-                render: function (u) {
-                    if (!u.last_login_at)
-                        return '<span>—</span>';
-                    var d = new Date(u.last_login_at);
-                    if (isNaN(d.getTime()))
-                        return '<span>—</span>';
-                    // Color cue: > 90d ago = red, > 30d = orange, else normal
-                    var daysAgo = Math.floor((Date.now() - d.getTime()) / 86400000);
-                    var color = daysAgo > 90 ? "var(--ct-critical)" : (daysAgo > 30 ? "var(--ct-medium)" : "");
-                    return '<span style="font-size:var(--ct-text-label)' + (color ? ";color:" + color : "") + '" title="' + esc(u.last_login_at) + '">'
-                        + esc(d.toISOString().slice(0, 10)) + '</span>';
-                } },
             { key: "compliance", label: t("user.compliance"), width: "120px",
                 render: function (u) { return _compTag(u.politique_validee) + ' ' + _compTag(u.mfa_active) + ' ' + _compTag(u.sensibilisation); } }
         ]
@@ -1841,11 +1811,9 @@ function renderReviewDetail() {
     var enriched = entries.map(function (e, idx) {
         var su = _resolveEntryUser(e);
         var warnings = _getEntryWarnings(e, su);
-        // Prefer the value stored on the review entry (populated at
-        // import time, survives SiUser deletion). Fall back to the
-        // matched SiUser for legacy entries that predate the column.
-        var lastLogin = (e && e.last_login_at) ? e.last_login_at
-            : (su && su.last_login_at ? su.last_login_at : "");
+        // The last login this review's connector gives for this account,
+        // never the person's (another perimeter's).
+        var lastLogin = (e && e.last_login_at) ? e.last_login_at : "";
         var daysSince = null;
         if (lastLogin) {
             var d = new Date(lastLogin);
@@ -1947,10 +1915,9 @@ function renderReviewDetail() {
         else {
             h += '<td class="ct-text-label ct-muted">—</td>';
         }
-        // Account active/disabled cell — prefer the entry value, fall back to SiUser.
-        var acctEnabled = (e && e.account_enabled !== undefined && e.account_enabled !== null) ? e.account_enabled
-            : (su && su.account_enabled !== undefined ? su.account_enabled : null);
-        h += '<td>' + _accountTag(acctEnabled) + '</td>';
+        // Account active/disabled: the state this review's connector gives for
+        // this account, never the person's (another perimeter's).
+        h += '<td>' + _accountTag(e ? e.account_enabled : null) + '</td>';
         h += '<td class="ct-text-meta">';
         if (isClosed) {
             // Closed review: the decision is a statement of fact, not a control.

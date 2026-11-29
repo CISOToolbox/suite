@@ -136,12 +136,10 @@ class SiUser(Base):
     nda_date = Column(String(20), nullable=False, default="")
     nda_justification = Column(Text, nullable=False, default="")
 
-    # Populated by connector sync (LDAP/AD lastLogonTimestamp,
-    # Entra signInActivity.lastSignInDateTime, etc.). None when the
-    # connector didn't provide it or the user was entered manually.
+    # No longer written nor read (BUG-165): an account's last login and
+    # enabled state are its connector's, kept on the review entry. To drop
+    # with an export schema bump.
     last_login_at = Column(DateTime(timezone=True), nullable=True)
-    # IdP account active/enabled state from connector sync (Entra
-    # accountEnabled, Okta status, etc.). NULL = unknown / manual entry.
     account_enabled = Column(Boolean, nullable=True)
 
     # Source of the canonical identity fields (nom / prenom / email /

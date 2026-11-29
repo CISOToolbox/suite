@@ -48,9 +48,9 @@ type AccessSiUser = {
     nda_signed?: boolean;
     nda_date?: string;
     nda_justification?: string;
-    /** ISO datetime — fed by the connectors / Pilot. */
+    /** Always empty (BUG-165): a last login and an account state are the
+     *  review entry's, given by its connector. */
     last_login_at?: string;
-    /** IdP account state (enabled/disabled); null/absent = unknown. */
     account_enabled?: boolean | null;
     /** "pilot" → identity managed by the Pilot directory (fields locked). */
     sync_source?: string;
