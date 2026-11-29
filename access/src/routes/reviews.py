@@ -428,8 +428,6 @@ async def _run_connector_import(project, review, pc, cls, config, db):
     si_result = await db.execute(select(SiUser).where(SiUser.project_id == project_id))
     si_users = si_result.scalars().all()
     email_to_si: dict[str, str] = {u.email.lower(): u.id for u in si_users if u.email}
-    # Keep handles by email so we can refresh their last_login_at from
-    # the connector payload when they match a review user below.
     si_by_email: dict[str, SiUser] = {u.email.lower(): u for u in si_users if u.email}
 
     # Name-based fallback index (nom+prenom). Only UNAMBIGUOUS names are
@@ -523,20 +521,11 @@ async def _run_connector_import(project, review, pc, cls, config, db):
         # (covers connectors whose reconstructed email differs from the
         # directory's real address but whose name matches).
         name_key = _norm_name(ur.nom, ur.prenom)
-        # Always refresh the matched SiUser's last_login_at from the
-        # connector payload, BEFORE the duplicate check. This way
-        # re-running the import on an existing review refreshes the
-        # last-login column even if all entries already exist.
         matched_su = (si_by_email.get(email_key) or by_account(on_perimeter, email_key, ur.raw_data)
                       or (name_to_si.get(name_key) if name_key else None))
-        if matched_su is not None and ur.last_login_at is not None:
-            matched_su.last_login_at = ur.last_login_at
-            matched_su.updated_at = datetime.now(timezone.utc)
-        # Same for the IdP account-enabled state (False is a valid value, so
-        # guard on `is not None`, not truthiness).
-        if matched_su is not None and ur.account_enabled is not None:
-            matched_su.account_enabled = ur.account_enabled
-            matched_su.updated_at = datetime.now(timezone.utc)
+        # The account's last login and enabled state are this connector's,
+        # for this account: they stay on the review entry and never reach the
+        # person, whose other accounts they say nothing of (BUG-165).
 
         # Also refresh last_login_at + account_enabled + names on the existing
         # review entry (covers entries that have no matching SiUser — orphans),

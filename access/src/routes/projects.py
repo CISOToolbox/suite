@@ -387,11 +387,12 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
             # losing the link flag and defeating the 403 in si_users.py.
             sync_source=_s(u.get("sync_source", ""))[:20],
             # FEAT-30 P1.10 — exported but never rebuilt: the PSAT history
-            # (never-pruned), the connector-fed last_login_at and
-            # account_enabled were destroyed by every restore / blob PUT.
+            # (never-pruned) was destroyed by every restore / blob PUT.
             sensibilisation_history=u.get("sensibilisation_history") or {},
-            last_login_at=_parse_dt(u.get("last_login_at")),
-            account_enabled=u.get("account_enabled"),
+            # last_login_at and account_enabled are left empty: an account's
+            # last login and state are its connector's, on the review entry,
+            # never the person's (BUG-165) — the values a blob still carries
+            # go, until the columns are dropped.
         )
         enforce_proof_evidence(_su)
         db.add(_su)

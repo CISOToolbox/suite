@@ -1,8 +1,8 @@
 """Unit: account_enabled (IdP active/disabled state) wiring — FEAT-16.
 
-Mirrors the last_login_at pipeline: UserRecord field → SiUser/ReviewEntry
-columns (migration 013) → connectors normalize their active signal → review
-import propagates it.
+Mirrors the last_login_at pipeline: UserRecord field → ReviewEntry column
+(migration 013) → connectors normalize their active signal → review import
+keeps it on the entry, never on the person (BUG-165).
 """
 import os
 
@@ -45,7 +45,7 @@ def test_connectors_normalize_account_enabled():
 def test_review_import_propagates_account_enabled():
     reviews = os.path.join(HERE, "..", "..", "src", "routes", "reviews.py")
     s = open(reviews).read()
-    # refreshed on the matched SiUser, the existing entry, and new entries —
+    # refreshed on the existing entry and set on new entries —
     # guarded on `is not None` so a False (disabled) value is persisted.
     assert "ur.account_enabled is not None" in s
     assert "account_enabled=ur.account_enabled" in s
