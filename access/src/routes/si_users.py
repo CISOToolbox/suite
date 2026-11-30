@@ -720,8 +720,6 @@ def _to_dict(u: SiUser) -> dict:
         "nda_signed": u.nda_signed,
         "nda_date": u.nda_date or "",
         "nda_justification": u.nda_justification or "",
-        "last_login_at": u.last_login_at.isoformat() if u.last_login_at else "",
-        "account_enabled": u.account_enabled,
         "comptes": list(u.comptes or []),
         "sync_source": u.sync_source or "",
     }

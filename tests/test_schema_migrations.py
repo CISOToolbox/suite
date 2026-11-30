@@ -111,6 +111,20 @@ sm.migrate_blob("access", _a743b)
 check("access FEAT-74 lot 4: accounts a file gives are kept",
       _a743b["si_users"][0]["comptes"] == [{"perimetre": "GitHub", "compte": "x", "role": ""}])
 
+# 8. BUG-166: a rev<=3 Access export's users lose their account state and last
+# login (the review entries keep theirs); their accounts stay.
+_a166 = json.loads((FIXTURES / "access" / "rev3.json").read_text())
+_a166_entries = json.dumps(_a166.get("reviews"))
+sm.migrate_blob("access", _a166)
+check("access BUG-166: users lose account_enabled and last_login_at",
+      all("account_enabled" not in u and "last_login_at" not in u for u in _a166["si_users"]))
+check("access BUG-166: accounts and review entries are kept",
+      _a166["si_users"][0]["comptes"] == [{"perimetre": "GitHub", "compte": "a-durand", "role": ""}]
+      and json.dumps(_a166.get("reviews")) == _a166_entries)
+check("access BUG-166: an entry keeps its own account state and last login",
+      _a166["reviews"][0]["entries"][0]["account_enabled"] is False
+      and _a166["reviews"][0]["entries"][0]["last_login_at"] == "2026-10-15T08:30:00")
+
 print("=" * 60)
 if FAILS:
     print(f"{len(FAILS)} échec(s)"); sys.exit(1)
