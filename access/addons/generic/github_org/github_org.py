@@ -12,6 +12,8 @@ logger = logging.getLogger("access-backend")
 
 GITHUB_API = "https://api.github.com"
 MAX_CONCURRENT = 10
+# The role given to an outside collaborator, beside the org roles (admin, member).
+OUTSIDE_COLLABORATOR = "outside_collaborator"
 
 
 def _github_headers(token: str) -> dict[str, str]:
@@ -89,7 +91,7 @@ class GitHubOrgPlugin(AccessPlugin):
         "     - Members : Read-only\n"
         "   - Aucune permission sur les repositories\n"
         "3. Ou utiliser un Classic token avec la portée :\n"
-        "   - read:org (lecture des membres et équipes)\n"
+        "   - read:org (lecture des membres, collaborateurs externes et équipes)\n"
         "4. Aucune portée d'écriture (pas de admin:org, write:org, etc.)\n\n"
         "Permissions minimales : Organization Members (Read-only)"
     )
@@ -102,7 +104,7 @@ class GitHubOrgPlugin(AccessPlugin):
         "     - Members: Read-only\n"
         "   - No repository permissions\n"
         "3. Or use a Classic token with scope:\n"
-        "   - read:org (read org members and teams)\n"
+        "   - read:org (read org members, outside collaborators and teams)\n"
         "4. No write scopes (no admin:org, write:org, etc.)\n\n"
         "Minimum permissions: Organization Members (Read-only)"
     )
@@ -125,12 +127,23 @@ class GitHubOrgPlugin(AccessPlugin):
         errors: list[str] = []
 
         async with httpx.AsyncClient(timeout=60) as client:
-            # Fetch org members and teams in parallel
-            raw_members, raw_teams = await asyncio.gather(
+            # Outside collaborators: a token that cannot list them still
+            # reviews the members, the sync reporting the gap.
+            async def fetch_outside() -> list[dict]:
+                try:
+                    return await _github_paginate(client, f"{GITHUB_API}/orgs/{org}/outside_collaborators", token)
+                except Exception as e:
+                    errors.append(f"outside collaborators: {e}")
+                    return []
+
+            # Fetch org members, outside collaborators and teams in parallel
+            raw_members, raw_outside, raw_teams = await asyncio.gather(
                 _github_paginate(client, f"{GITHUB_API}/orgs/{org}/members", token),
+                fetch_outside(),
                 _github_paginate(client, f"{GITHUB_API}/orgs/{org}/teams", token),
             )
-            logger.info("GitHub sync: fetched %d members, %d teams", len(raw_members), len(raw_teams))
+            logger.info("GitHub sync: fetched %d members, %d outside collaborators, %d teams",
+                        len(raw_members), len(raw_outside), len(raw_teams))
 
             sem = asyncio.Semaphore(MAX_CONCURRENT)
 
@@ -156,6 +169,11 @@ class GitHubOrgPlugin(AccessPlugin):
             user_map: dict[str, tuple[dict, str]] = {}
             for member, role in membership_results:
                 user_map[member["login"]] = (member, role)
+            # An outside collaborator has access to some repositories without
+            # being a member: no org role, no team. A login listed as a member
+            # too keeps its membership.
+            for collaborator in raw_outside:
+                user_map.setdefault(collaborator["login"], (collaborator, OUTSIDE_COLLABORATOR))
 
             # Fetch team members for each team
             team_members_map: dict[str, list[str]] = {}  # username -> [team names]
@@ -230,6 +248,7 @@ class GitHubOrgPlugin(AccessPlugin):
                     "blog": detail.get("blog"),
                     "two_factor_authentication": detail.get("two_factor_authentication"),
                     "teams": teams,
+                    "outside_collaborator": role == OUTSIDE_COLLABORATOR,
                 },
             ))
 
