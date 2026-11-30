@@ -4,7 +4,7 @@
 _ctDeclareHandlers([
     "_bulkAccessMeasuresDelete", "_bulkAccessMeasuresDone", "_bulkDeleteApps", "_bulkDeleteUsers",
     "_clearReviewFilters", "_editAccessMeasureRow", "_entPerimOpen", "_entPerimSearch", "_entPickPerim",
-    "_filterApps", "_filterUsers", "_logout", "_openAppRow", "_openUserRow", "_plgCancel", "_plgSave",
+    "_filterApps", "_sortApps", "_filterUsers", "_logout", "_openAppRow", "_openUserRow", "_plgCancel", "_plgSave",
     "_plgSearchFilter", "_plgSelectType", "_plgTestInline", "_refreshMeasures",
     "_requestEntryDerogation", "_toggleReviewFilter", "_toggleReviewListFilter", "addApp",
     "addAppReviewer", "addEntitlement", "addMeasure", "addServiceAccount", "addUser", "backToApps",
