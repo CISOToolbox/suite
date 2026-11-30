@@ -410,6 +410,7 @@ interface Window {
     saveUserField?: typeof saveUserField;
     saveUserCheck?: typeof saveUserCheck;
     _filterApps?: (val: string) => void;
+    _sortApps?: (key: string) => void;
     _openAppRow?: (row: { id: string }) => void;
     _bulkDeleteApps?: (scope: string) => void;
     openApp?: typeof openApp;

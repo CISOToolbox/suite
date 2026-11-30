@@ -934,6 +934,25 @@ function _perimLabel(pid: string): string {
     return p ? (p.nom || pid) : pid;
 }
 
+// A perimeter as the journal shows it: its name and its ID, the ID alone
+// when the perimeter is gone (or has no name).
+function _perimWithId(pid: string): string {
+    var name = _perimLabel(pid);
+    return name && name !== pid ? name + " (" + pid + ")" : pid;
+}
+
+// A journal value: "perimeter:role" for an add or a removal, the perimeter
+// ID alone for a perimeter change.
+function _entAuditValue(field: string, v: string): string {
+    if (!v) return "";
+    if (field === "perimetre_id") return _perimWithId(v);
+    if (field) return v;
+    var i = v.indexOf(":");
+    if (i < 0) return _perimWithId(v);
+    var role = v.slice(i + 1);
+    return _perimWithId(v.slice(0, i)) + (role ? " : " + role : "");
+}
+
 function _renderEntitlements(): void {
     var slot = document.getElementById("user-entitlements");
     if (!slot || _selectedUser === null) return;
@@ -967,7 +986,12 @@ function _renderEntitlements(): void {
         h += '<th class="ct-ta-l">' + esc(t("user.ent_perimetre")) + '</th>';
         h += '<th class="ct-ta-l">' + esc(t("user.ent_role")) + '</th>';
         h += '<th class="ct-ta-l">' + esc(t("user.ent_requested_by")) + '</th><th></th></tr></thead><tbody>';
-        _entitlements.forEach(function(e) {
+        // By perimeter name, then role, whatever order they were added in
+        // (sorted here, so the names the perimeters have now).
+        _entitlements.slice().sort(function(a, b) {
+            return _perimLabel(a.perimetre_id).localeCompare(_perimLabel(b.perimetre_id), undefined, { numeric: true, sensitivity: "base" })
+                || String(a.role || "").localeCompare(String(b.role || ""), undefined, { sensitivity: "base" });
+        }).forEach(function(e) {
             h += '<tr><td>' + esc(_perimLabel(e.perimetre_id)) + '</td>';
             h += '<td>' + esc(e.role || "—") + '</td>';
             h += '<td class="ct-muted">' + esc(e.created_by || "—") + (e.created_at ? ' · ' + esc(e.created_at.slice(0, 10)) : "") + '</td>';
@@ -980,7 +1004,9 @@ function _renderEntitlements(): void {
         h += '<table class="ct-w-full ct-text-label ct-mt-1"><tbody>';
         _entAudit.forEach(function(a) {
             var act = t("user.ent_action." + a.action) || a.action;
-            var detail = a.field ? (esc(a.field) + ": " + esc(a.old_value || "∅") + " → " + esc(a.new_value || "∅")) : esc(a.new_value || a.old_value || "");
+            var detail = a.field
+                ? (esc(a.field) + ": " + esc(_entAuditValue(a.field, a.old_value) || "∅") + " → " + esc(_entAuditValue(a.field, a.new_value) || "∅"))
+                : esc(_entAuditValue("", a.new_value || a.old_value || ""));
             h += '<tr><td class="ct-muted ct-nowrap">' + esc((a.at || "").slice(0, 16).replace("T", " ")) + '</td>';
             h += '<td>' + esc(act) + '</td><td>' + detail + '</td>';
             h += '<td class="ct-muted">' + esc(a.actor || "") + '</td></tr>';
@@ -1057,11 +1083,14 @@ function _proofCard(id: string, label: string, _checked: boolean | undefined, da
 // APPLICATIONS
 // ═══════════════════════════════════════════════════════════════
 var _appFilter = "";
+var _appSort: { key: string; direction: "asc" | "desc" } | null = null;
+// Review frequencies sort by period, not by their label.
+var _FREQ_RANK: Record<string, number> = { mensuelle: 0, trimestrielle: 1, semestrielle: 2, annuelle: 3 };
 
 function renderAppList(): string {
     var h = '<div class="ct-row ct-row-wrap ct-mb-3">';
     h += '<h2 class="ct-m-0">' + t("nav.apps") + ' (' + D.applications.length + ')</h2>';
-    h += '<input type="text" id="app-search" placeholder="' + esc(t("app.search")) + '" value="' + esc(_appFilter) + '" style="flex:1;max-width:280px;padding:var(--ct-s1) var(--ct-s2);border:1px solid var(--ct-line);border-radius:var(--ct-r-sm);font-size:var(--ct-text-meta)" data-input="_filterApps" data-pass-value>';
+    h += '<input type="text" id="app-search" placeholder="' + esc(t("app.search")) + '" value="' + esc(_appFilter) + '" class="ct-flex-1 ct-maxw-300 ct-py-1 ct-px-2 ct-bordered ct-r-sm ct-text-meta" data-input="_filterApps" data-pass-value>';
     h += '<div class="ct-flex ct-gap-1">';
     h += '<button class="ct-btn mt-8" data-write data-variant="primary" data-click="addApp">' + t("app.add") + '</button>';
     h += '<button class="ct-btn mt-8" data-write data-click="importAppsCsv">' + t("app.import_csv") + '</button>';
@@ -1088,8 +1117,25 @@ function renderAppList(): string {
         });
     }).filter(function(a) {
         if (!q) return true;
-        return ((a.id || "") + " " + (a.nom || "") + " " + (a.url || "") + " " + (a.__reviewer_names || "")).toLowerCase().indexOf(q) >= 0;
+        return ((a.id || "") + " " + (a.nom || "") + " " + (a.url || "") + " " + (a.__reviewer_names || "") + " "
+                + (a.frequence_revue ? _freqLabel(a.frequence_revue) : "") + " " + (a.__last_review || "")).toLowerCase().indexOf(q) >= 0;
     });
+    if (_appSort) {
+        var sk = _appSort.key, dir = _appSort.direction === "desc" ? -1 : 1;
+        var field: Record<string, string> = { reviewers: "__reviewer_names", last_review: "__last_review" };
+        rows.sort(function(x, y) {
+            if (sk === "frequence_revue") {
+                var rx = _FREQ_RANK[x.frequence_revue], ry = _FREQ_RANK[y.frequence_revue];
+                // An unknown or empty frequency last, whatever the direction.
+                if (rx === undefined || ry === undefined) return rx !== undefined ? -1 : ry !== undefined ? 1 : 0;
+                return (rx - ry) * dir;
+            }
+            var a = String((x as Record<string, any>)[field[sk] || sk] || ""), b = String((y as Record<string, any>)[field[sk] || sk] || "");
+            // Empty values last, whatever the direction.
+            if (!a || !b) return a ? -1 : b ? 1 : 0;
+            return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }) * dir;
+        });
+    }
 
     if (!rows.length) { h += '<div class="ct-empty-state">' + (t("app.no_results")) + '</div>'; return h; }
 
@@ -1098,18 +1144,20 @@ function renderAppList(): string {
         rowKey: "id",
         onRowClick: "_openAppRow",
         bulk: { scope: "access-apps" },
+        sortHandler: "_sortApps",
+        initialSort: _appSort || {},
         columns: [
-            { key: "id", label: "ID", width: "90px",
+            { key: "id", label: "ID", width: "90px", sortable: true,
               render: function(a: Record<string, any>) { return '<span class="ct-text-label ct-muted">' + esc(a.id) + '</span>'; } },
-            { key: "nom", label: t("app.nom"),
+            { key: "nom", label: t("app.nom"), sortable: true,
               render: function(a: Record<string, any>) { return '<strong>' + esc(a.nom) + '</strong>'; } },
-            { key: "url", label: "URL",
+            { key: "url", label: "URL", sortable: true,
               render: function(a: Record<string, any>) { return '<span>' + esc(a.url || "-") + '</span>'; } },
-            { key: "reviewers", label: t("app.reviewers"),
+            { key: "reviewers", label: t("app.reviewers"), sortable: true,
               render: function(a: Record<string, any>) { return '<span>' + esc(a.__reviewer_names || "-") + '</span>'; } },
-            { key: "frequence_revue", label: t("app.frequence"), width: "130px",
+            { key: "frequence_revue", label: t("app.frequence"), width: "130px", sortable: true,
               render: function(a: Record<string, any>) { return '<span data-tone="info">' + esc(_freqLabel(a.frequence_revue)) + '</span>'; } },
-            { key: "last_review", label: t("app.last_review"), width: "130px",
+            { key: "last_review", label: t("app.last_review"), width: "130px", sortable: true,
               render: function(a: Record<string, any>) { return '<span>' + esc(a.__last_review || "-") + '</span>'; } }
         ]
     });
@@ -1130,6 +1178,13 @@ function renderAppList(): string {
 
     return h;
 }
+
+window._sortApps = function(key: string) {
+    _appSort = _appSort && _appSort.key === key
+        ? { key: key, direction: _appSort.direction === "asc" ? "desc" : "asc" }
+        : { key: key, direction: "asc" };
+    renderPanel();
+};
 
 window._filterApps = function(val) { _appFilter = val || ""; _renderKeepingFocus("app-search"); };
 
