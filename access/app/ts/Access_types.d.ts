@@ -48,10 +48,6 @@ type AccessSiUser = {
     nda_signed?: boolean;
     nda_date?: string;
     nda_justification?: string;
-    /** Always empty (BUG-165): a last login and an account state are the
-     *  review entry's, given by its connector. */
-    last_login_at?: string;
-    account_enabled?: boolean | null;
     /** "pilot" → identity managed by the Pilot directory (fields locked). */
     sync_source?: string;
 };

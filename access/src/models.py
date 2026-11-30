@@ -136,12 +136,6 @@ class SiUser(Base):
     nda_date = Column(String(20), nullable=False, default="")
     nda_justification = Column(Text, nullable=False, default="")
 
-    # No longer written nor read (BUG-165): an account's last login and
-    # enabled state are its connector's, kept on the review entry. To drop
-    # with an export schema bump.
-    last_login_at = Column(DateTime(timezone=True), nullable=True)
-    account_enabled = Column(Boolean, nullable=True)
-
     # Source of the canonical identity fields (nom / prenom / email /
     # fonction). Values: "" (manual entry), "pilot" (managed by the
     # central directory — fields are read-only from the UI), "connector"

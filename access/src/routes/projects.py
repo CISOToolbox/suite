@@ -85,8 +85,6 @@ def _si_user_to_dict(u: SiUser) -> dict:
         "nda_signed": u.nda_signed or False,
         "nda_date": u.nda_date or "",
         "nda_justification": u.nda_justification or "",
-        "last_login_at": u.last_login_at.isoformat() if u.last_login_at else "",
-        "account_enabled": u.account_enabled,
         "sync_source": u.sync_source or "",
     }
 
@@ -389,10 +387,6 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
             # FEAT-30 P1.10 — exported but never rebuilt: the PSAT history
             # (never-pruned) was destroyed by every restore / blob PUT.
             sensibilisation_history=u.get("sensibilisation_history") or {},
-            # last_login_at and account_enabled are left empty: an account's
-            # last login and state are its connector's, on the review entry,
-            # never the person's (BUG-165) — the values a blob still carries
-            # go, until the columns are dropped.
         )
         enforce_proof_evidence(_su)
         db.add(_su)

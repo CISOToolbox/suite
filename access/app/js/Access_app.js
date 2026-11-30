@@ -15,7 +15,7 @@ window.CT_CONFIG = {
 // FEAT-74 — rev 2: a user's status and contract type take the words of Pilot's
 // directory (ancien → inactif, salarie → interne, prestataire → externe).
 // Python twin: schema_migrations._access_1_to_2.
-window.SCHEMA_REV = 3;
+window.SCHEMA_REV = 4;
 window.SCHEMA_MIGRATIONS = {
     1: function (data) {
         var statut = { ancien: "inactif" };
@@ -34,6 +34,16 @@ window.SCHEMA_MIGRATIONS = {
         ((data && data.si_users) || []).forEach(function (u) {
             if (u && !Array.isArray(u.comptes))
                 u.comptes = [];
+        });
+    },
+    // BUG-166: a user no longer holds an account state nor a last login (the
+    // review entry's, given by its connector).
+    3: function (data) {
+        ((data && data.si_users) || []).forEach(function (u) {
+            if (u) {
+                delete u.account_enabled;
+                delete u.last_login_at;
+            }
         });
     },
 };

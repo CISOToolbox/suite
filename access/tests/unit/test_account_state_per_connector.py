@@ -63,4 +63,5 @@ async def test_a_connector_state_stays_on_the_entry_and_never_reaches_the_person
     entry = (await db.execute(select(ReviewEntry))).scalars().one()
     person = await db.get(SiUser, (A, "USR-001"))
     assert (entry.si_user_id, entry.account_enabled, entry.last_login_at.date().isoformat()) == ("USR-001", False, "2026-01-05")
-    assert (person.account_enabled, person.last_login_at) == (None, None)
+    assert person is not None
+    assert not {"account_enabled", "last_login_at"} & set(SiUser.__table__.columns.keys())   # BUG-166: dropped
