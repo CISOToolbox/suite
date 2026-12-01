@@ -135,6 +135,21 @@ def test_recipients_deduplicated():
     assert resolve_recipients(_sa(), apps, {}) == ["a@corp.io"]
 
 
+def test_a_function_owner_notifies_its_active_holders():
+    from src.directory_refs_common import Directory
+    d = Directory([{"id": "p1", "email": "ciso@corp.io", "prenom": "C", "nom": "S"},
+                   {"id": "p2", "email": "gone@corp.io", "statut": "inactif"},
+                   {"id": "p3", "email": "rev@corp.io"}],
+                  [{"id": "f1", "nom": "CISO", "members": ["p1", "p2"]}, {"id": "f2", "nom": "Empty", "members": []}])
+    apps = {"APP-001": _app(owner="fn:f1", reviewers=["pp:p3"])}
+    assert resolve_recipients(_sa(), apps, {}, d) == ["ciso@corp.io"]
+    # a person reference follows the person's current address
+    assert resolve_recipients(_sa(), {"APP-001": _app(owner="pp:p3", reviewers=[])}, {}, d) == ["rev@corp.io"]
+    # a function nobody holds: the reviewers, by reference or by the email an older version stored
+    apps = {"APP-001": _app(owner="fn:f2", reviewers=["pp:p3", "old@corp.io", "U1"])}
+    assert resolve_recipients(_sa(), apps, {"U1": _user("U1", "u1@corp.io")}, d) == ["rev@corp.io", "old@corp.io", "u1@corp.io"]
+
+
 # ── build_alert_html ────────────────────────────────────────────
 
 

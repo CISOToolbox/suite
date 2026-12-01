@@ -31,8 +31,8 @@ var _groupeTab = "info";
 
 window.AI_APP_CONFIG = {
     storagePrefix: "asset",
-    settingsExtraHTML: function() { return (window._ctSmtpSettingsHTML ? window._ctSmtpSettingsHTML() : "") + (window._ctProxySettingsHTML ? window._ctProxySettingsHTML() : "") + (window._ctUsersSettingsHTML ? window._ctUsersSettingsHTML() : ""); },
-    onSettingsRendered: function() { if (window._ctSmtpSettingsLoad) window._ctSmtpSettingsLoad(); if (window._ctProxySettingsLoad) window._ctProxySettingsLoad(); if (window._ctUsersSettingsLoad) window._ctUsersSettingsLoad(); }
+    settingsExtraHTML: function() { return (window._ctSmtpSettingsHTML ? window._ctSmtpSettingsHTML() : "") + (window._ctProxySettingsHTML ? window._ctProxySettingsHTML() : "") + (window._ctUsersSettingsHTML ? window._ctUsersSettingsHTML() : "") + (window._dirFunctionsSettingsHTML ? window._dirFunctionsSettingsHTML() : ""); },
+    onSettingsRendered: function() { if (window._ctSmtpSettingsLoad) window._ctSmtpSettingsLoad(); if (window._ctProxySettingsLoad) window._ctProxySettingsLoad(); if (window._ctUsersSettingsLoad) window._ctUsersSettingsLoad(); if (window._dirFunctionsSettingsLoad) window._dirFunctionsSettingsLoad(); }
 };
 
 function renderAll(): void {
@@ -101,6 +101,14 @@ function selectPanel(id: string): void {
     _updateSidebarAccordion(id);
     renderPanel();
 }
+
+/** The name an owner or responsible value stands for: a person or a function
+ *  of the directory (FEAT-76), else the value as stored. */
+function _ownerLabel(value: string | null | undefined): string {
+    return typeof window._dirResolve === "function" ? window._dirResolve(value) : (value || "");
+}
+// The names references resolve to arrive with the directory.
+document.addEventListener("ct:directory", function() { if (D && D.assets) renderPanel(); });
 
 function renderPanel(): void {
     var c = document.getElementById("content")!;
@@ -555,7 +563,7 @@ function renderAssetList(): string {
         if (_assetStatutFilter && (a.statut || "actif") !== _assetStatutFilter) return false;
         if (_assetFilter) {
             var q = _assetFilter;
-            return (a.nom || "").toLowerCase().indexOf(q) >= 0 || (a.id || "").toLowerCase().indexOf(q) >= 0 || (a.proprietaire || "").toLowerCase().indexOf(q) >= 0;
+            return (a.nom || "").toLowerCase().indexOf(q) >= 0 || (a.id || "").toLowerCase().indexOf(q) >= 0 || _ownerLabel(a.proprietaire).toLowerCase().indexOf(q) >= 0;
         }
         return true;
     });
@@ -604,7 +612,7 @@ function renderAssetList(): string {
         { key: "criticite", label: t("asset.col_crit"), sortable: true, width: "90px",
           render: function(a) { return _critBadge(a.criticite || 1); } },
         { key: "proprietaire", label: t("asset.col_proprio"), sortable: true,
-          render: function(a) { return '<span class="ct-text-meta">' + esc(a.proprietaire || "") + '</span>'; } },
+          render: function(a) { return '<span class="ct-text-meta">' + esc(_ownerLabel(a.proprietaire)) + '</span>'; } },
         { key: "localisation", label: t("asset.col_localisation"), sortable: true,
           render: function(a) { return '<span class="ct-text-label">' + esc(a.localisation || "-") + '</span>'; } },
         { key: "os", label: t("asset.col_os"), sortable: true,
@@ -1037,7 +1045,7 @@ function renderAssetDetail(): string {
     h += _formSelect("type", t("asset.col_type"), ASSET_TYPES.map(function(t2) { return { v: t2, l: _typeLabel(t2) }; }), a.type);
     h += '</div>';
     h += '<div class="ct-form-grid">';
-    h += '<div class="ct-form-row"><label>' + esc(t("asset.col_proprio")) + '</label>' + _dirPicker(a.proprietaire, "saveAssetField", _da("proprietaire")) + '</div>';
+    h += '<div class="ct-form-row"><label>' + esc(t("asset.col_proprio")) + '</label>' + _dirRefPicker(a.proprietaire, "saveAssetField", _da("proprietaire")) + '</div>';
     h += _formField("localisation", t("asset.localisation"), "text", a.localisation);
     h += '</div>';
     h += '<div class="ct-form-grid">';
@@ -2690,7 +2698,7 @@ function renderMeasuresPanel(c: HTMLElement): void {
         h += '<td>' + esc(m.id) + '</td>';
         h += '<td>' + esc(m.title || "") + '</td>';
         h += '<td>' + esc(_mesStatutLabel(m.statut)) + '</td>';
-        h += '<td>' + esc(m.responsable || "") + '</td>';
+        h += '<td>' + esc(_ownerLabel(m.responsable)) + '</td>';
         h += '<td' + (overdue ? ' class="ct-measure-overdue"' : '') + '>' + esc(m.echeance || "") + '</td>';
         h += '<td>' + (m.origine === "echeance"
             ? '<span class="ct-badge" data-tone="info" data-size="sm">' + (t("mes.auto")) + '</span>'
@@ -2706,7 +2714,7 @@ function _measureModalBaseOpts(): any {
         hideFields: ["type"],
         statusOptions: _MES_STATUS.map(function(s) { return { value: s.value, label: t(s.key) }; }),
         defaultStatus: "a_faire",
-        ownerPicker: { pickerId: "asset-measure-owner", directoryUrl: "api/directory" },
+        ownerPicker: { pickerId: "asset-measure-owner", directoryUrl: "api/directory", refs: true },
     };
 }
 

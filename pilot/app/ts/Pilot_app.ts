@@ -575,7 +575,7 @@ function _renderMeasures(c: HTMLElement) {
             }
         }
         if (q) {
-            var haystack = ((m.title || "") + " " + (m.source_id || "") + " " + (m.assignee || "") + " " + (m.entity_name || "")).toLowerCase();
+            var haystack = ((m.title || "") + " " + (m.source_id || "") + " " + _ownerName(m.assignee) + " " + (m.entity_name || "")).toLowerCase();
             if (haystack.indexOf(q) < 0) return false;
         }
         return true;
@@ -607,7 +607,7 @@ function _renderMeasures(c: HTMLElement) {
         if (_measureView === "list" && _measureFilter.orphan
             && membres.some(function(mm) { return assigned[mm.id]; })) return false;
         if (q) {
-            var foin = (g.title || "") + " " + (g.ref || "") + " " + (g.responsible || "") + " "
+            var foin = (g.title || "") + " " + (g.ref || "") + " " + _ownerName(g.responsible) + " "
                 + membres.map(function(mm) { return (mm.title || "") + " " + (mm.source_id || ""); }).join(" ");
             if (foin.toLowerCase().indexOf(q) < 0) return false;
         }
@@ -705,7 +705,7 @@ function _renderMeasuresList(filtered: PilotMeasure[], measureProject: Record<st
                       + esc(t("pilot.measure.status." + m.status)) + (overdue ? ' \u26A0' : '') + '</span>';
               } },
             { key: "assignee", label: t("pilot.col.owner"),
-              render: function(m) { return esc(m.assignee || ""); } },
+              render: function(m) { return esc(_ownerName(m.assignee)); } },
             { key: "due_date", label: t("pilot.col.due_date"), width: "130px",
               render: function(m) {
                   var overdue = m.due_date && m.due_date < today && m.status !== "completed";
@@ -784,7 +784,7 @@ function _renderMeasuresKanban(filtered: PilotMeasure[], groupsShown: PilotMeasu
             }
             h += '</div>';
             if (m.assignee) {
-                h += '<div class="pilot-kanban-card-assignee">' + esc(m.assignee) + '</div>';
+                h += '<div class="pilot-kanban-card-assignee">' + esc(_ownerName(m.assignee)) + '</div>';
             }
             h += '</div>';
         });
@@ -902,7 +902,7 @@ window._setMeasureView = function(view: string) {
 function _groupDiverged(g: PilotMeasureGroup, mm: PilotMeasureGroupMember): boolean {
     return (mm.status || "") !== (g.status || "")
         || (mm.due_date || "") !== (g.due_date || "")
-        || (mm.assignee || "") !== (g.responsible || "");
+        || _ownerName(mm.assignee) !== _ownerName(g.responsible);   // a module without references holds the email
 }
 
 function _groupModulesBadge(g: PilotMeasureGroup): string {
@@ -938,7 +938,7 @@ function _renderGroupCard(g: PilotMeasureGroup, today: string): string {
     h += '<div class="pilot-kanban-card-title">' + esc(g.title || t("pilot.common.untitled")) + '</div>';
     h += '<div class="pilot-kanban-card-foot">';
     if (g.due_date) h += '<span class="ct-text-meta">' + esc(g.due_date) + '</span>';
-    if (g.responsible) h += '<span class="ct-text-meta">' + esc(g.responsible) + '</span>';
+    if (g.responsible) h += '<span class="ct-text-meta">' + esc(_ownerName(g.responsible)) + '</span>';
     h += '</div></div>';
     return h;
 }
@@ -988,7 +988,7 @@ window._openGroupRow = function(gid: string) {
                 { value: "backlog",     label: t("pilot.measure.status.backlog") }
             ],
             defaultStatus: g.status || "planned",
-            ownerPicker: { pickerId: "pilot-group-owner", directoryUrl: "api/directory", sourceUrl: null },
+            ownerPicker: { pickerId: "pilot-group-owner", directoryUrl: "api/directory", sourceUrl: null, refs: true, functionsUrl: "api/functions" },
             extraButtons: extra
         }
     ).then(function(result) {
@@ -1084,7 +1084,7 @@ window._aiSuggestGroups = function() {
     var user = "ACTIONS (id | module | reference | title | entity | owner | status)\n" +
         candidates.map(function(m) {
             return m.id + " | " + m.module + " | " + m.source_id + " | " + (m.title || "") +
-                " | " + (m.entity_name || "") + " | " + (m.assignee || "") + " | " + (m.status || "");
+                " | " + (m.entity_name || "") + " | " + _ownerName(m.assignee) + " | " + (m.status || "");
         }).join("\n");
 
     _aiCall(system, user).then(function(parsed) {
@@ -1235,7 +1235,8 @@ function _showMeasureModal(em: PilotMeasure) {
         defaultStatus: "planned",
         titleReadOnly: !isNative,
         headerHtml: headerHtml,
-        ownerPicker: { pickerId: "pilot-measure-owner", directoryUrl: "api/directory", sourceUrl: null },
+        ownerPicker: { pickerId: "pilot-measure-owner", directoryUrl: "api/directory", sourceUrl: null,
+                       refs: _REF_MODULES.indexOf(em.module) >= 0, functionsUrl: "api/functions" },
         extraFields: [
             { key: "project_id", label: t("pilot.col.project"), type: "select",
               value: currentProjectId, options: projectOpts }
@@ -1387,7 +1388,7 @@ window._showNewMeasureForm = function() {
         // Default to the first project: an empty selection used to close the
         // modal, drop the user's input and only flash a 3-second toast.
         extraFields: [{ key: "project_id", label: t("pilot.measures.remediation_project_required"), type: "refselect", value: projectOpts[0].value, options: projectOpts, placeholder: t("pilot.measures.search_project") }],
-        ownerPicker: { pickerId: "pilot-new-measure-owner", directoryUrl: "api/directory", sourceUrl: null }
+        ownerPicker: { pickerId: "pilot-new-measure-owner", directoryUrl: "api/directory", sourceUrl: null, refs: true, functionsUrl: "api/functions" }
     }).then(function(result) {
         if (!result || result.__deleted) return;
         if (!result.project_id) {
@@ -1456,7 +1457,7 @@ function _renderProjects(c: HTMLElement) {
         h += '</div>';
         if (p.responsible || p.due_date) {
             h += '<div class="ct-text-label ct-muted ct-mb-2">';
-            if (p.responsible) h += esc(p.responsible);
+            if (p.responsible) h += esc(_ownerName(p.responsible));
             if (p.responsible && p.due_date) h += ' &mdash; ';
             if (p.due_date) h += t("pilot.projects.due_prefix") + esc(p.due_date);
             h += '</div>';
@@ -1553,7 +1554,7 @@ function _renderProjectEdit(c: HTMLElement) {
         ct_userpicker.mount({
             slotId: "pj-responsible-slot", pickerId: "pj-responsible",
             value: p.responsible || "", placeholder: t("pilot.common.search"),
-            directoryUrl: "api/directory", sourceUrl: null,
+            directoryUrl: "api/directory", sourceUrl: null, refs: true, functionsUrl: "api/functions",
         });
     }, 0);
 }
@@ -1589,7 +1590,7 @@ window._saveProject = function() {
         description: (document.getElementById("pj-desc") as HTMLTextAreaElement).value,
         status: (document.getElementById("pj-status") as HTMLSelectElement).value,
         priority: (document.getElementById("pj-priority") as HTMLSelectElement).value,
-        responsible: (typeof ct_userpicker !== "undefined" && ct_userpicker.getValue) ? ct_userpicker.getValue("pj-responsible") : "",
+        responsible: (typeof ct_userpicker !== "undefined" && ct_userpicker.getRef) ? ct_userpicker.getRef("pj-responsible") : "",
         start_date: (document.getElementById("pj-start") as HTMLInputElement).value || null,
         due_date: (document.getElementById("pj-due") as HTMLInputElement).value || null,
     };
@@ -2093,11 +2094,25 @@ function _loadDirectory() {
 }
 
 function _renderDirectory(c: HTMLElement) {
-    _loadDirectory().then(function() { _doRenderDirectory(c); }).catch(function() { _doRenderDirectory(c); });
+    Promise.all([_loadDirectory(), _loadFunctions()]).then(function() { _doRenderDirectory(c); }).catch(function() { _doRenderDirectory(c); });
 }
 
+/** People or functions (FEAT-76): the two tabs of the directory. */
+var _dirView: "people" | "functions" = "people";
+
+function _dirTabs(): string {
+    var tab = function(view: string, label: string, n: number) {
+        return '<button type="button" class="ct-tab" role="tab" aria-selected="' + (_dirView === view) + '" data-click="_dirSetView" data-args=\'' + _da(view) + '\'>'
+             + esc(label) + ' <span class="ct-count">' + n + '</span></button>';
+    };
+    return '<div class="ct-tabs ct-mb-3" role="tablist">' + tab("people", t("pilot.directory.tab_people"), _directory.length)
+         + tab("functions", t("pilot.functions.tab"), _functions.length) + '</div>';
+}
+window._dirSetView = function(view: any) { _dirView = view === "functions" ? "functions" : "people"; _renderPanel(); };
+
 function _doRenderDirectory(c: HTMLElement) {
-    var h = '<div class="ct-row ct-row-between ct-mb-3">';
+    if (_dirView === "functions") { c.innerHTML = _dirTabs() + _functionsHtml(); return; }
+    var h = _dirTabs() + '<div class="ct-row ct-row-between ct-mb-3">';
     h += '<h2>' + t("pilot.directory.title", { n: _directory.length }) + '</h2>';
     h += '<div class="ct-flex ct-gap-1">';
     h += '<button class="ct-btn" data-variant="primary" data-click="_dirAddPerson">' + t("pilot.action.add") + '</button>';
@@ -2119,7 +2134,7 @@ function _doRenderDirectory(c: HTMLElement) {
            + '</td>';
         h += '<td>' + esc(p.prenom) + '</td>';
         h += '<td class="ct-text-meta">' + esc(p.email) + '</td>';
-        h += '<td class="ct-text-meta">' + esc(p.fonction) + '</td>';
+        h += '<td class="ct-text-meta">' + esc(_personFunctions(p)) + '</td>';
         h += '<td class="ct-text-meta">' + esc(p.departement) + '</td>';
         h += '<td><span class="ct-badge" data-tone="' + _pilotTone(p.statut) + '">' + esc(t("pilot.directory.status." + p.statut)) + '</span></td>';
         h += '<td class="ct-text-meta">' + (p.type_contrat ? esc(t("pilot.directory.contract." + p.type_contrat)) : "—") + '</td>';
@@ -2129,6 +2144,130 @@ function _doRenderDirectory(c: HTMLElement) {
     h += '</tbody></table>';
     c.innerHTML = h;
 }
+
+// ── Functions of the organisation (FEAT-76) ─────────────────────
+/** The modules whose owner and responsible fields store references (same
+ *  list as REF_MODULES in src/routes/functions.py). Another module's measure
+ *  is given a name, as before. */
+var _REF_MODULES = ["pilot", "asset", "access", "compliance", "risk"];
+
+/** The name an owner or responsible value stands for: a person or a
+ *  function of the directory, else the value as stored. */
+function _ownerName(value: string | null | undefined): string {
+    return typeof ct_userpicker !== "undefined" && ct_userpicker && ct_userpicker.refLabel ? ct_userpicker.refLabel(value, _directory, _functions) : (value || "");
+}
+
+// A function ("CISO") is held by people of the directory; the modules use it as
+// an owner or a responsible (`fn:<id>`) and notify each of its active holders.
+var _functions: PilotFunction[] = [];
+
+function _loadFunctions() {
+    return _fetch("/functions").then(function(data) { _functions = data || []; });
+}
+
+function _personName(p: PilotPerson): string {
+    return ((p.prenom || "") + " " + (p.nom || "")).trim() || p.email || "";
+}
+
+/** A holder counts while they are with the organisation (not left, not yet
+ *  arrived): only they are notified. */
+function _isActiveHolder(p: PilotPerson | undefined): boolean {
+    return !!p && p.statut !== "inactif" && p.statut !== "recrutement";
+}
+
+/** The names of the functions a person holds; the older free-text title
+ *  (HR import, before the functions) when they hold none. */
+function _personFunctions(p: PilotPerson): string {
+    var held = _functions.filter(function(f) { return !!p.id && f.members.indexOf(p.id) >= 0; }).map(function(f) { return f.nom; });
+    return held.length ? held.join(", ") : (p.fonction || "");
+}
+
+/** The person window's Functions field: the organisation's functions to tick. */
+function _dirFunctionsField(p: PilotPerson): string {
+    var h = '<div class="ct-form-row"><span class="ct-label">' + esc(t("pilot.directory.col_function")) + '</span>'
+          + ct_userpicker!.renderMulti!({ id: "pdm-functions", empty: t("pilot.directory.no_function"),
+                items: _functions.map(function(f) { return { value: f.id, label: f.nom, meta: f.description }; }),
+                selected: _functions.filter(function(f) { return !!p.id && f.members.indexOf(p.id) >= 0; }).map(function(f) { return f.id; }) });
+    var held = _functions.some(function(f) { return !!p.id && f.members.indexOf(p.id) >= 0; });
+    if (p.fonction && !held) h += '<span class="ct-hint">' + esc(t("pilot.directory.legacy_title", { title: p.fonction })) + '</span>';
+    return h + '</div>';
+}
+
+function _functionsHtml(): string {
+    var h = '<div class="ct-row ct-row-between ct-mb-3"><h2>' + esc(t("pilot.functions.title", { n: _functions.length })) + '</h2>'
+          + '<button class="ct-btn" data-variant="primary" data-click="_fnAdd">' + esc(t("pilot.action.add")) + '</button></div>'
+          + '<p class="ct-text-meta ct-muted ct-mb-3">' + esc(t("pilot.functions.intro")) + '</p>';
+    if (!_functions.length) return h + '<div class="ct-muted ct-p-5 ct-ta-c">' + esc(t("pilot.functions.empty")) + '</div>';
+    h += '<table class="ct-table"><thead><tr><th>' + esc(t("pilot.functions.col_name")) + '</th><th>' + esc(t("pilot.functions.col_holders"))
+       + '</th><th>' + esc(t("pilot.functions.col_description")) + '</th></tr></thead><tbody>';
+    _functions.forEach(function(f, i) {
+        var holders = f.members.map(function(id) { return _directory.find(function(p) { return p.id === id; }); });
+        var active = holders.filter(_isActiveHolder);
+        h += '<tr class="ct-clickable" data-click="_fnEdit" data-args=\'' + _da(i) + '\' data-function="' + esc(f.nom) + '">'
+           + '<td class="ct-strong">' + esc(f.nom) + '</td><td>'
+           + (active.length ? esc(active.map(function(p) { return _personName(p!); }).join(", "))
+                            : '<span class="ct-badge" data-tone="high">' + esc(t("pilot.functions.no_holder")) + '</span>')
+           + '</td><td class="ct-text-meta">' + esc(f.description) + '</td></tr>';
+    });
+    return h + '</tbody></table>';
+}
+
+function _fnOpenModal(idx: number | null) {
+    var isNew = idx === null;
+    var f: PilotFunction = isNew ? { id: "", nom: "", description: "", members: [] } : _functions[idx!];
+    // The people who can hold it; a member who left stays listed (and ticked) so saving does not drop them silently.
+    var people = _directory.filter(function(p) { return p.statut !== "inactif" || f.members.indexOf(p.id || "") >= 0; });
+    var body = '<div class="ct-form">'
+        + '<div class="ct-field"><label class="ct-label" for="fnm-nom">' + esc(t("pilot.functions.col_name")) + '</label>'
+        + '<input type="text" class="ct-input" id="fnm-nom" maxlength="255" value="' + esc(f.nom) + '" placeholder="' + esc(t("pilot.functions.name_placeholder")) + '"></div>'
+        + '<div class="ct-field"><label class="ct-label" for="fnm-description">' + esc(t("pilot.functions.col_description")) + '</label>'
+        + '<textarea class="ct-textarea" id="fnm-description" rows="2">' + esc(f.description) + '</textarea></div>'
+        + '<div class="ct-field"><span class="ct-label">' + esc(t("pilot.functions.col_holders")) + '</span>'
+        + ct_userpicker!.renderMulti!({ id: "fnm-members", selected: f.members, empty: t("pilot.directory.empty"),
+              items: people.map(function(p) {
+                  return { value: p.id || "", label: _personName(p), meta: _isActiveHolder(p) ? (p.departement || "") : t("pilot.directory.status." + p.statut) };
+              }) })
+        + '<span class="ct-hint">' + esc(t("pilot.functions.holders_hint")) + '</span></div></div>';
+    var buttons: CtModalButton[] = [];
+    if (!isNew) {
+        buttons.push({
+            id: "delete", label: t("pilot.action.delete"), danger: true,
+            result: function() {
+                setTimeout(function() {
+                    ct_modal.confirm({ title: t("pilot.functions.delete_title"), message: t("pilot.functions.delete_msg", { name: f.nom }), danger: true })
+                        .then(function(ok) {
+                            if (!ok) return;
+                            _fetch("/functions/" + f.id, { method: "DELETE" }).then(function() {
+                                showStatus(t("pilot.functions.deleted"));
+                                _loadFunctions().then(function() { _renderPanel(); });
+                            }).catch(function(e) { showStatus(e.message, true); });
+                        });
+                }, 0);
+                return { __deleted: true };
+            }
+        });
+    }
+    buttons.push({ id: "cancel", label: t("pilot.action.cancel") });
+    buttons.push({
+        id: "save", label: t("pilot.action.save"), primary: true,
+        result: function() {
+            var nom = _dirInputValue("fnm-nom");
+            if (!nom) { showStatus(t("pilot.functions.name_required"), true); return false; }
+            var desc = document.getElementById("fnm-description") as HTMLTextAreaElement | null;
+            return { nom: nom, description: desc ? desc.value.trim() : "", members: ct_userpicker!.getValues!("fnm-members") };
+        }
+    });
+    ct_modal.open({ title: isNew ? t("pilot.functions.new") : f.nom, body: body, size: "md", buttons: buttons }).then(function(result: any) {
+        if (!result || result.__deleted) return;
+        (isNew ? _fetch("/functions", { method: "POST", body: result }) : _fetch("/functions/" + f.id, { method: "PATCH", body: result }))
+            .then(function() {
+                showStatus(t(isNew ? "pilot.functions.created" : "pilot.functions.updated"));
+                _loadFunctions().then(function() { _renderPanel(); });
+            }).catch(function(e) { showStatus(e.message, true); });
+    });
+}
+window._fnAdd = function() { _fnOpenModal(null); };
+window._fnEdit = function(idx: any) { _fnOpenModal(parseInt(idx)); };
 
 // NB: the manual "Importer depuis Access" button was removed — when an HR
 // connector feeds Access, Access self-syncs its identities to Pilot
@@ -2235,13 +2374,16 @@ function _dirOpenPersonModal(idx: number | null) {
     body +=   _dirModalField("prenom",    t("pilot.directory.field_firstname"), p.prenom, "text", locked);
     body += '</div><div class="ct-form-grid">';
     body +=   _dirModalField("email",     t("pilot.directory.field_email"),     p.email, "email", locked);
-    body +=   _dirModalField("fonction",  t("pilot.directory.col_function"),    p.fonction, "text", locked);
-    body += '</div><div class="ct-form-grid">';
     body +=   _dirModalField("departement", t("pilot.directory.col_department"), p.departement, "text", locked);
+    body += '</div>';
+    // The functions the person holds (FEAT-76): the organisation's functions,
+    // not HR's, so editable even for a person fed by Access.
+    body += _dirFunctionsField(p);
+    body += '<div class="ct-form-grid">';
     body +=   _dirModalSelect("statut",  t("pilot.col.status"),      ["recrutement", "actif", "inactif"], p.statut || "actif", locked, function(o) { return t("pilot.directory.status." + o); });
+    body +=   _dirModalField("site",      t("pilot.directory.col_site"),     p.site, "text", locked);
     body += '</div><div class="ct-form-grid">';
     body +=   _dirModalField("telephone", t("pilot.directory.field_phone"),  p.telephone, "tel", locked);
-    body +=   _dirModalField("site",      t("pilot.directory.col_site"),     p.site, "text", locked);
     body += '</div><div class="ct-form-grid">';
     // Kept only for a person who left (inactif); the modules read it from here.
     // "" = not said here yet: the modules keep the contract they know.
@@ -2285,9 +2427,10 @@ function _dirOpenPersonModal(idx: number | null) {
         result: function() {
             // An account left on the add line is saved with the person, not dropped.
             if (!_dirAccountAdd()) return false;
-            if (locked) return { comptes: _dirAccounts };       // the identity is Access's
-            var data: Record<string, any> = {};
-            ["nom","prenom","email","fonction","departement","statut","type_contrat","date_depart","telephone","site"].forEach(function(k) {
+            var held = ct_userpicker!.getValues!("pdm-functions");
+            if (locked) return { comptes: _dirAccounts, functions: held };       // the identity is Access's
+            var data: Record<string, any> = { functions: held };
+            ["nom","prenom","email","departement","statut","type_contrat","date_depart","telephone","site"].forEach(function(k) {
                 var el = document.getElementById("pdm-" + k) as HTMLInputElement | HTMLSelectElement | null;
                 data[k] = el ? (el.value || "") : "";
             });
@@ -2325,7 +2468,7 @@ function _dirOpenPersonModal(idx: number | null) {
             : _fetch("/directory/" + p.id, { method: "PATCH", body: result });
         promise.then(function() {
             showStatus(isNew ? t("pilot.directory.person_created") : t("pilot.directory.person_updated"));
-            _loadDirectory().then(function() { _renderPanel(); });
+            Promise.all([_loadDirectory(), _loadFunctions()]).then(function() { _renderPanel(); });
         }).catch(function(e) { showStatus(e.message, true); });
     });
 }
@@ -2351,7 +2494,8 @@ function _dirModalUserSelect(name: string, label: string, current?: string, excl
         if (excludeEmail && person.email === excludeEmail) return;  // a person cannot be their own manager
         if (!person.email) return;
         var lbl = (person.prenom + " " + person.nom).trim() || person.email;
-        if (person.fonction) lbl += " (" + person.fonction + ")";
+        var fn = _personFunctions(person);
+        if (fn) lbl += " (" + fn + ")";
         var sel = (current === person.email);
         if (sel) found = true;
         h += '<option value="' + esc(person.email) + '"' + (sel ? " selected" : "") + '>' + esc(lbl) + '</option>';
@@ -2420,7 +2564,7 @@ window._dirExportForAccess = function() {
         lines.push([
             csvEscape(typeCompte),
             csvEscape(p.email),
-            csvEscape(p.fonction || ""),
+            csvEscape(_personFunctions(p)),
             csvEscape(p.departement || "")
         ].join(";"));
     });
@@ -3369,7 +3513,7 @@ function _renderEvidences(c: HTMLElement) {
         if (_evidenceFilter.module && e.module !== _evidenceFilter.module) return false;
         var q = (_evidenceFilter.search || "").toLowerCase();
         if (q) {
-            var hay = ((e.label || "") + " " + (e.entity_name || "") + " " + (e.owner || "") + " "
+            var hay = ((e.label || "") + " " + (e.entity_name || "") + " " + _ownerName(e.owner) + " "
                      + (e.tags || []).join(" ") + " "
                      + (e.linked || []).map(function(l: any) { return l.object_id + " " + (l.label || ""); }).join(" ")).toLowerCase();
             if (hay.indexOf(q) < 0) return false;
@@ -3393,7 +3537,7 @@ function _renderEvidences(c: HTMLElement) {
         h += '<td class="ct-py-1 ct-px-2"><span class="ct-ref" data-module="' + esc(e.module || "") + '">' + esc(e.module || "") + '</span></td>';
         h += '<td class="ct-py-1 ct-px-2">' + esc(e.label || e.source_id || "") + '</td>';
         h += '<td class="ct-py-1 ct-px-2">' + esc(e.entity_name || "") + '</td>';
-        h += '<td class="ct-py-1 ct-px-2">' + esc(e.owner || "") + '</td>';
+        h += '<td class="ct-py-1 ct-px-2">' + esc(_ownerName(e.owner)) + '</td>';
         h += '<td class="ct-py-1 ct-px-2">' + esc(e.date_expiration || "") + '</td>';
         h += '<td class="ct-py-1 ct-px-2"><span style="color:' + sm.color + ';font-weight:600">' + esc(t("pilot.evidence.status." + evStatus)) + '</span></td>';
         h += '<td class="ct-py-1 ct-px-2 ct-muted">' + esc(linked) + '</td>';
@@ -3463,6 +3607,7 @@ window._editEvidence = function(module: string, sourceId: string) {
                 slotId: "ev-owner-slot", pickerId: "ev-owner",
                 value: String(e.owner || ""), placeholder: t("pilot.common.search"),
                 directoryUrl: "api/directory", sourceUrl: null,
+                refs: _REF_MODULES.indexOf(module) >= 0, functionsUrl: "api/functions",
             });
         },
         buttons: [
@@ -3471,8 +3616,8 @@ window._editEvidence = function(module: string, sourceId: string) {
                 var data: Record<string, any> = {};
                 fields.forEach(function(f) {
                     if (f.type === "picker") {
-                        data[f.key] = (typeof ct_userpicker !== "undefined" && ct_userpicker.getValue)
-                            ? ct_userpicker.getValue("ev-owner") : "";
+                        data[f.key] = (typeof ct_userpicker !== "undefined" && ct_userpicker.getRef)
+                            ? ct_userpicker.getRef("ev-owner") : "";
                         return;
                     }
                     var el = document.getElementById("ev-" + f.key) as HTMLInputElement | HTMLTextAreaElement | null;
@@ -3503,7 +3648,8 @@ function _boot() {
     _loadModules().then(function() {
         return _syncMeasuresBackground();
     }).then(function() {
-        return Promise.all([_loadDashboard(), _loadUsers(), _loadProjects()]);
+        // The directory and the functions name the owners references stand for (FEAT-76).
+        return Promise.all([_loadDashboard(), _loadUsers(), _loadProjects(), _loadDirectory(), _loadFunctions()]);
     }).then(function() {
         _renderPanel();
         // Refresh every 5 minutes

@@ -76,6 +76,27 @@ class Personnel(Base):
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
 
 
+class OrgFunction(Base):
+    """A function of the organisation ("CISO", "IT department") held by one or
+    more people of the directory. Owner and responsible fields across the
+    modules reference it as ``fn:<id>`` (FEAT-76)."""
+    __tablename__ = "org_functions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
+    nom = Column(String(255), nullable=False, unique=True)
+    description = Column(Text, nullable=False, default="", server_default=text("''"))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
+
+
+class OrgFunctionMember(Base):
+    """A person holding a function; goes with the person or the function."""
+    __tablename__ = "org_function_members"
+
+    function_id = Column(UUID(as_uuid=True), ForeignKey("org_functions.id", ondelete="CASCADE"), primary_key=True)
+    personnel_id = Column(UUID(as_uuid=True), ForeignKey("personnel.id", ondelete="CASCADE"), primary_key=True)
+
+
 class AppSettings(Base):
     __tablename__ = "app_settings"
 

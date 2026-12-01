@@ -10,7 +10,7 @@ _ctDeclareHandlers([
     "_connRunNow", "_connRunTest", "_connSetFilter", "_connTestInstance", "_deleteBackup",
     "_deleteProject", "_deleteSelectedBackups", "_deleteUser", "_detachGroupMember", "_dirAccountAdd",
     "_dirAccountRemove", "_dirAddPerson",
-    "_dirEditPerson", "_dirExportForAccess", "_dirImportCsv", "_downloadBackup", "_editEvidence",
+    "_dirEditPerson", "_dirExportForAccess", "_dirImportCsv", "_dirSetView", "_fnAdd", "_fnEdit", "_downloadBackup", "_editEvidence",
     "_editProject", "_filterEvidences", "_filterMeasures", "_kpiAddMapping", "_kpiAddSelectedMappings",
     "_kpiAutoCompute", "_kpiAwarenessExport", "_kpiDetailDelete", "_kpiDetailSubmitManual",
     "_kpiOpenAutoPicker", "_kpiOpenCreate", "_kpiOpenDetail", "_kpiOpenHistory", "_kpiPickerActivate",

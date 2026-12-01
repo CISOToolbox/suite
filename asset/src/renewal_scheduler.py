@@ -131,6 +131,8 @@ def build_digest_html(due: list[dict], today: date) -> str:
 
 
 async def _collect_recipients(db, due: list[dict], assets) -> list[str]:
+    from src.routes.directory_proxy import load_directory
+    directory = await load_directory(db)
     recips: set[str] = set()
     for r in os.getenv("ASSET_RENEWAL_RECIPIENTS", "").split(","):
         r = r.strip()
@@ -142,6 +144,8 @@ async def _collect_recipients(db, due: list[dict], assets) -> list[str]:
             c = (a.licence or {}).get("contact")
             if c and str(c).strip():
                 recips.add(str(c).strip())
+            # The owner: the person, or every active holder of the function (FEAT-76).
+            recips.update(directory.emails(a.proprietaire))
     owner_ids = (await db.execute(
         select(Project.owner_id).where(Project.owner_id.isnot(None))
     )).scalars().all()
@@ -240,7 +244,13 @@ async def run_now(db) -> dict:
     measures_created = await _ensure_measures(db, due, assets)
     if not due:
         return {"due_count": 0, "sent": False, "reason": "no_due", "measures_created": measures_created}
-    recipients = await _collect_recipients(db, due, assets)
+    from src.directory_refs_common import DirectoryUnavailable
+    try:
+        recipients = await _collect_recipients(db, due, assets)
+    except DirectoryUnavailable as e:
+        # The owners cannot be resolved: try again on the next tick, not now without them.
+        return {"due_count": len(due), "sent": False, "reason": "directory_unavailable",
+                "detail": str(e), "measures_created": measures_created}
     if not recipients:
         return {"due_count": len(due), "sent": False, "reason": "no_recipients", "measures_created": measures_created}
     html = build_digest_html(due, today)
@@ -289,9 +299,10 @@ async def _maybe_run() -> None:
             from src.audit import log_write
             await log_write(db, None, None, "measure.auto_renewal", actor="scheduler",
                             entity_type="measure", details=result)
-        await _set_setting(db, "renewal.last_run", now.isoformat())
+        if (result or {}).get("reason") != "directory_unavailable":
+            await _set_setting(db, "renewal.last_run", now.isoformat())
         await db.commit()
-        logger.info("renewal check: %s", result)
+        (logger.warning if (result or {}).get("reason") == "directory_unavailable" else logger.info)("renewal check: %s", result)
 
 
 async def run_scheduler() -> None:

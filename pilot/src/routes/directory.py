@@ -9,12 +9,12 @@ import uuid
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth import get_current_user, require_admin
 from src.database import get_db
-from src.models import ModuleRegistry, Personnel, User
+from src.models import ModuleRegistry, OrgFunction, OrgFunctionMember, Personnel, User
 from src.upload_common import read_csv_upload
 
 router = APIRouter(tags=["directory"])
@@ -295,6 +295,27 @@ def _to_dict(p: Personnel) -> dict:
     }
 
 
+async def _set_functions(db: AsyncSession, person_id: uuid.UUID, raw: object) -> None:
+    """The functions the person holds (FEAT-76): ``raw`` is the full list of
+    function ids, the memberships not in it are dropped."""
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="functions must be a list of function ids")
+    ids: set[uuid.UUID] = set()
+    for v in raw:
+        try:
+            ids.add(uuid.UUID(str(v)))
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Unknown function: {v}")
+    if ids:
+        found = (await db.execute(select(OrgFunction.id).where(OrgFunction.id.in_(ids)))).scalars().all()
+        missing = ids - set(found)
+        if missing:
+            raise HTTPException(status_code=400, detail=f"Unknown function: {sorted(map(str, missing))[0]}")
+    await db.execute(delete(OrgFunctionMember).where(OrgFunctionMember.personnel_id == person_id))
+    for fid in ids:
+        db.add(OrgFunctionMember(function_id=fid, personnel_id=person_id))
+
+
 # ── Admin CRUD routes (requires auth) ──────────────────────────
 
 @router.get("/api/directory")
@@ -325,6 +346,9 @@ async def create_personnel(body: dict, user: User = Depends(get_current_user), d
         manager_email=manager_email,
     )
     db.add(p)
+    if "functions" in body:
+        await db.flush()
+        await _set_functions(db, p.id, body.get("functions"))
     name = ((body.get("prenom") or "") + " " + (body.get("nom") or "")).strip()
     await _sync_to_users(db, email, name)
     await db.commit()
@@ -341,9 +365,11 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
     if not p:
         raise HTTPException(status_code=404, detail="Person not found")
     from_access = (p.sync_source or "") == "access"
-    if from_access and set(body) - {"comptes"}:
-        # HR owns the identity; the accounts are not HR's and are entered here.
-        raise HTTPException(status_code=403, detail="This person is managed by Access (HR connector): only their accounts are edited in Pilot.")
+    if from_access and set(body) - {"comptes", "functions"}:
+        # HR owns the identity; the accounts and the functions are not HR's and are entered here.
+        raise HTTPException(status_code=403, detail="This person is managed by Access (HR connector): only their accounts and functions are edited in Pilot.")
+    if "functions" in body:
+        await _set_functions(db, p.id, body.get("functions"))
     if "comptes" in body:
         comptes = _accounts(body.get("comptes") or [])
         await _unique_accounts(db, comptes, exclude=p.id)

@@ -103,8 +103,14 @@ async def _propagate(db: AsyncSession, members: list[MeasureCache], fields: dict
     if not patch:
         return []
     mods = {m.id: m for m in (await db.execute(select(ModuleRegistry))).scalars().all()}
+    from src.routes.functions import load_directory, value_for_module
+    directory = await load_directory(db) if "assignee" in patch else None
+    canonical = patch
     errors = []
     for mc in members:
+        # A module that does not read references gets an email or a name (FEAT-76).
+        patch = dict(canonical, assignee=value_for_module(directory, mc.module, canonical["assignee"])) \
+            if directory is not None else canonical
         data = dict(mc.data or {})
         # Journal noise rule: only touch/write when something actually
         # changes — unless a resync forces the re-push.

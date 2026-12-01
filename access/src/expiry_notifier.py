@@ -42,6 +42,7 @@ from html import escape
 from sqlalchemy import select
 
 from src.database import async_session
+from src.directory_refs_common import is_ref
 from src.mailer import send_smtp
 from src.models import AppSettings, Application, ServiceAccount, SiUser
 
@@ -132,17 +133,25 @@ def compute_expiry_hits(sas: list, today: date, sent_state: dict) -> list[dict]:
     return hits
 
 
-def resolve_recipients(sa, apps_by_id: dict, users_by_id: dict) -> list[str]:
-    """Owner email of the SA's application; else reviewer emails; else []."""
+def resolve_recipients(sa, apps_by_id: dict, users_by_id: dict, directory=None) -> list[str]:
+    """The owner of the SA's application — a person, or every active holder
+    of a function (FEAT-76); else the reviewers' emails; else []."""
     app = apps_by_id.get(getattr(sa, "application_id", "") or "")
     if app is None:
         return []
     owner = (getattr(app, "owner_email", "") or "").strip()
-    if _is_email(owner):
+    if directory is not None and owner:
+        owners = directory.emails(owner)
+        if owners:
+            return owners
+    elif _is_email(owner):
         return [owner]
     out: list[str] = []
     for rid in (getattr(app, "reviewers", None) or []):
         rid = str(rid).strip()
+        if directory is not None and (is_ref(rid) or _is_email(rid)):
+            out.extend(directory.emails(rid))       # `pp:<id>`, or the email an older version stored
+            continue
         if _is_email(rid):
             out.append(rid)  # Pilot-directory mode stores raw emails
             continue
@@ -240,8 +249,17 @@ async def run_now(db) -> dict:
     # Group hits per recipient — one email per recipient per run.
     per_recipient: dict[str, list[dict]] = {}
     unreachable = 0
+    from src.directory_refs_common import DirectoryUnavailable
+    from src.routes.directory_proxy import load_directory
+    try:
+        directory = await load_directory(db)
+    except DirectoryUnavailable as e:
+        # Owners and reviewers cannot be resolved: nothing is recorded as sent,
+        # the next run tries again (rather than alerting the wrong people).
+        return {"hits": len(hits), "sent": [], "errors": [], "unreachable": len(hits),
+                "reason": "directory_unavailable", "detail": str(e)}
     for hit in hits:
-        recipients = resolve_recipients(hit["sa"], apps_by_id, users_by_id)
+        recipients = resolve_recipients(hit["sa"], apps_by_id, users_by_id, directory)
         if not recipients:
             unreachable += 1
             continue
@@ -292,10 +310,11 @@ async def _maybe_run() -> None:
             except ValueError:
                 pass
         result = await run_now(db)
-        await _set_setting(db, _LAST_RUN_KEY, now.isoformat())
+        if result.get("reason") != "directory_unavailable":     # else the next tick tries again
+            await _set_setting(db, _LAST_RUN_KEY, now.isoformat())
         await db.commit()
-        if result.get("sent") or result.get("errors"):
-            logger.info("sa-expiry check: %s", result)
+        if result.get("sent") or result.get("errors") or result.get("reason"):
+            (logger.warning if result.get("reason") else logger.info)("sa-expiry check: %s", result)
 
 
 async def run_scheduler() -> None:

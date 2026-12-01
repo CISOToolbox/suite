@@ -91,3 +91,18 @@ class TestRenderEscaping:
         html = render_digest_html([item], "Test", "en", 14, {}, "https://pilot.local")
         assert "META-002" in html and ">risk<" in html and ">access<" in html
         assert "https://pilot.local/?group=abc#measures" in html
+
+
+def test_a_reference_matches_its_person_and_the_holders_of_a_function():
+    from src.directory_refs_common import Directory
+    d = Directory([{"id": "p1", "email": "julien.petit@medsecure.fr", "prenom": "Julien", "nom": "Petit"},
+                   {"id": "p2", "email": "other@medsecure.fr", "prenom": "O", "nom": "T"}],
+                  [{"id": "f1", "nom": "CISO", "members": ["p1"]}])
+    assert matches_user("pp:p1", "julien.petit@medsecure.fr", "Julien Petit", d)
+    assert matches_user("fn:f1", "julien.petit@medsecure.fr", "Julien Petit", d)
+    assert not matches_user("fn:f1", "other@medsecure.fr", "O T", d)
+    assert not matches_user("pp:p2", "julien.petit@medsecure.fr", "Julien Petit", d)
+    assert matches_user("Julien Petit", "julien.petit@medsecure.fr", "Julien Petit", d)   # older free text
+    # a module without references stores the function's name: its holders still have it
+    assert matches_user("ciso", "julien.petit@medsecure.fr", "Julien Petit", d)
+    assert not matches_user("CISO", "other@medsecure.fr", "O T", d)

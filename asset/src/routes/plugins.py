@@ -511,8 +511,13 @@ async def sync_plugin(project_id: uuid.UUID, plugin_id: str,
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
         present_ids: set[str] = set()  # existing asset ids this plugin returned
+        # A connector names the owner by email or name: stored as a reference
+        # to the directory when it designates someone (FEAT-76).
+        from src.routes.directory_proxy import load_directory_or_empty
+        directory = await load_directory_or_empty(db)
 
         for ar in sync_result.assets:
+            owner = directory.to_ref(ar.proprietaire or "")
             ek = (ar.external_key or "").strip().lower()
             match = by_key.get(ek) if ek else None
             matched_via_host = False
@@ -540,7 +545,7 @@ async def sync_plugin(project_id: uuid.UUID, plugin_id: str,
                     type=ar.type or "application",
                     description=ar.description or "",
                     criticite=max(1, min(5, int(ar.criticite or 2))),
-                    proprietaire=ar.proprietaire or "",
+                    proprietaire=owner,
                     localisation=ar.localisation or "",
                     os=ar.os or "",
                     version=ar.version or "",
@@ -586,7 +591,7 @@ async def sync_plugin(project_id: uuid.UUID, plugin_id: str,
             changed = False
             # Merge each field under the priority rule.
             for f in _CONNECTOR_FIELDS:
-                new_val = getattr(ar, f, None)
+                new_val = owner if f == "proprietaire" else getattr(ar, f, None)
                 if _merge_field(match, f, new_val, pc.id, pc_priority,
                                 priority_map, sources):
                     changed = True

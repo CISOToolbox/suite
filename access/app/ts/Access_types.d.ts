@@ -389,6 +389,8 @@ interface Window {
     _dirGetSource?: () => string;
     _dirMultiPicker?: (currentIds: string[] | null | undefined, addHandler: string, removeHandler: string) => string;
     _dirResolve?: (email: string | null | undefined) => string;
+    _dirFunctionsSettingsHTML?: () => string;
+    _dirFunctionsSettingsLoad?: () => void;
 
     /* Access_app.js — fonctions data-click/data-change/data-input */
     _filterUsers?: (val: string) => void;

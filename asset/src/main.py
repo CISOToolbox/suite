@@ -131,6 +131,14 @@ async def on_startup():
     app.state.renewal_task = asyncio.create_task(run_scheduler())
     logger.info("Renewal scheduler started")
 
+    # Older owner values (an email, a name) become references to the
+    # directory once it answers (FEAT-76).
+    from src.directory_common import run_ref_conversion
+    from src.models import Asset, Measure
+    from src.routes.directory_proxy import load_directory
+    app.state.refs_task = asyncio.create_task(run_ref_conversion(
+        async_session, load_directory, [(Asset, "proprietaire"), (Measure, "responsable")]))
+
 
 async def _ensure_default_project():
     """Single-project model (docs/CHANTIER_PROJET_UNIQUE.md): guarantee the

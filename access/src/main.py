@@ -147,6 +147,16 @@ async def on_startup():
     app.state.expiry_task = asyncio.create_task(run_scheduler())
     logger.info("SA-expiry scheduler started")
 
+    # Older owner values (an email, a name) become references to the
+    # directory once it answers, the reviewers stored by email too (FEAT-76).
+    from src.directory_common import run_ref_conversion
+    from src.models import Application, Measure
+    from src.routes.applications import convert_reviewers
+    from src.routes.directory_proxy import load_directory
+    app.state.refs_task = asyncio.create_task(run_ref_conversion(
+        async_session, load_directory, [(Application, "owner_email"), (Measure, "responsable")],
+        extra=convert_reviewers))
+
 
 async def _ensure_default_project():
     """Single-project model (docs/CHANTIER_PROJET_UNIQUE.md): guarantee the

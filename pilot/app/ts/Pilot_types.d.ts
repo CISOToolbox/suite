@@ -175,6 +175,14 @@ interface PilotPerson {
     sync_source?: string;    // "" = Pilot-managed (editable) | "access" = fed from Access (read-only)
 }
 
+/** A function of the organisation (FEAT-76): `members` are directory ids. */
+interface PilotFunction {
+    id: string;
+    nom: string;
+    description: string;
+    members: string[];
+}
+
 interface PilotUser {
     id: string;
     name?: string;
@@ -332,8 +340,12 @@ declare var ct_nonconformity: CtNonconformityApi;
 declare var ct_bulkbar: CtBulkbarApi;
 declare var ct_measure_modal: CtMeasureModalApi;
 declare var ct_userpicker: {
-    mount?: (opts: { slotId: string; pickerId?: string; value?: string; placeholder?: string; directoryUrl?: string; sourceUrl?: string | null; onCreate?: ((query: string) => Promise<unknown>) | null }) => Promise<{ getValue(): string }>;
+    mount?: (opts: { slotId: string; pickerId?: string; value?: string; placeholder?: string; directoryUrl?: string; sourceUrl?: string | null; refs?: boolean; functionsUrl?: string; onCreate?: ((query: string) => Promise<unknown>) | null }) => Promise<{ getValue(): string; getRef(): string }>;
     getValue?: (id: string) => string;
+    getRef?: (id: string) => string;
+    refLabel?: (value: string | null | undefined, users: PilotPerson[], functions?: PilotFunction[]) => string;
+    renderMulti?: (opts: { id: string; items: { value: string; label: string; meta?: string }[]; selected?: string[]; placeholder?: string; empty?: string }) => string;
+    getValues?: (id: string) => string[];
 } | undefined;
 
 declare var _fetch: (url: string, opts?: PilotFetchInit) => Promise<any>;
@@ -429,6 +441,9 @@ interface Window {
     _aiSuggestProjects?: () => void;
     _aiApplySuggestedPlan?: () => void;
     _dirAddPerson?: () => void;
+    _dirSetView?: (view: any) => void;
+    _fnAdd?: () => void;
+    _fnEdit?: (idx: any) => void;
     _dirAccountAdd?: () => void;
     _dirAccountRemove?: (i: any) => void;
     _dirEditPerson?: (idx: any) => void;
