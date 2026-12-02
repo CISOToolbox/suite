@@ -36,6 +36,7 @@ from src.routes.projects import router as projects_router
 from src.routes.restore import router as restore_router
 from src.routes.settings import router as settings_router
 from src.routes.directory import router as directory_router
+from src.routes.functions import router as functions_router
 from src.routes.users import router as users_router
 from src.version_common import version_payload
 
@@ -96,6 +97,7 @@ app.include_router(auth_router)
 app.include_router(internal_router)
 app.include_router(users_router)
 app.include_router(directory_router)
+app.include_router(functions_router)
 app.include_router(modules_router)
 app.include_router(notifications_router)
 app.include_router(dashboard_router)
@@ -191,6 +193,15 @@ async def on_startup():
     from src.deadline_digest import start_deadline_digest_scheduler
     start_deadline_digest_scheduler()
     logger.info("Deadline digest scheduler started")
+
+    # Older responsible values (an email, a name) of projects and measure
+    # groups become references to the directory (FEAT-76).
+    import asyncio
+    from src.directory_common import run_ref_conversion
+    from src.models import MeasureGroup, Project
+    from src.routes.functions import load_directory
+    app.state.refs_task = asyncio.create_task(run_ref_conversion(
+        async_session, load_directory, [(Project, "responsible"), (MeasureGroup, "responsible")], attempts=1))
 
 
 app.mount("/", StaticFiles(directory="app", html=True), name="static")

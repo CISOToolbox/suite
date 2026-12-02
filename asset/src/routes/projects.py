@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth import ADMIN_MODULE_ROLES, VIEWER_MODULE_ROLES, auth_enabled, get_current_user, require_edit_role
 from src.database import get_db
+from src.directory_refs_common import is_ref
 from src.models import (
     Asset,
     AssetGroup,
@@ -255,7 +256,13 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
         custom_asset_types=clean_types,
     ))
 
-    # Assets
+    # Assets. An owner typed as text (bulk edit, the browser's CSV import)
+    # becomes a reference when it names a person or a function (FEAT-76).
+    owners = [_s(a.get("proprietaire", "")) for a in (data.get("assets") or []) if isinstance(a, dict)]
+    directory = None
+    if any(o and not is_ref(o) for o in owners):
+        from src.routes.directory_proxy import load_directory_or_empty
+        directory = await load_directory_or_empty(db)
     for i, a in enumerate(data.get("assets") or []):
         crit = a.get("criticite", 2)
         if isinstance(crit, str):
@@ -278,7 +285,7 @@ async def _decompose_data(db: AsyncSession, project_id: uuid.UUID, data: dict):
             type=_s(a.get("type", "application")),
             description=_s(a.get("description", "")),
             criticite=crit,
-            proprietaire=_s(a.get("proprietaire", "")),
+            proprietaire=directory.to_ref(_s(a.get("proprietaire", ""))) if directory else _s(a.get("proprietaire", "")),
             localisation=_s(a.get("localisation", "")),
             quantite=quant,
             os=_s(a.get("os", "")),
@@ -691,6 +698,11 @@ async def import_csv(
         except ValueError:
             return None
 
+    # The owner column names someone by email or name: a reference to the
+    # directory when it designates someone (FEAT-76).
+    from src.routes.directory_proxy import load_directory_or_empty
+    directory = await load_directory_or_empty(db)
+
     # Get current max asset ID to auto-increment
     existing_result = await db.execute(
         select(Asset).where(Asset.project_id == project_id)
@@ -741,7 +753,7 @@ async def import_csv(
             type=_normalize_type(mapped.get("type", "application")),
             description=mapped.get("description", ""),
             criticite=_normalize_crit(mapped.get("criticite", "2")),
-            proprietaire=mapped.get("proprietaire", ""),
+            proprietaire=directory.to_ref(mapped.get("proprietaire", "")),
             localisation=mapped.get("localisation", ""),
             quantite=quant,
             os=mapped.get("os", ""),

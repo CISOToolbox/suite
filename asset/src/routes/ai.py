@@ -76,6 +76,9 @@ async def asset_suggest_description(body: AssetDescriptionRequest,
     _check_ai_access(user)
     _check_rate_limit(str(user.id) if user else "anonymous")
     provider, model = await _runtime_provider_model(db)
+    if body.proprietaire:                       # a reference: the name it stands for (FEAT-76)
+        from src.routes.directory_proxy import load_directory_or_empty
+        body.proprietaire = (await load_directory_or_empty(db)).label(body.proprietaire)
     user_prompt = (
         "Write a concise description (2-3 sentences) of this IT asset:\n"
         f"- Name: {body.nom or 'not set'}\n"

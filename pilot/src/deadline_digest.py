@@ -31,6 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import async_session
+from src.directory_refs_common import FUNCTION_PREFIX, is_ref
 from src.models import (
     DigestRun,
     MeasureCache,
@@ -57,11 +58,20 @@ def _norm(s: str | None) -> str:
     return " ".join((s or "").split()).casefold()
 
 
-def matches_user(assignee: str | None, email: str, name: str | None) -> bool:
-    """A measure concerns the user when its free-text assignee equals the
+def matches_user(assignee: str | None, email: str, name: str | None, directory=None) -> bool:
+    """A measure concerns the user when its assignee is a reference to them
+    or to a function they hold (FEAT-76), or, as free text, equals the
     user's email OR full directory name (case/whitespace-insensitive).
-    Unresolvable strings ("CTO + QA") match nobody — the digest does not
+    A function's name (what Pilot gives a module without references) is
+    that function. Unresolvable strings ("CTO + QA") match nobody — the digest does not
     guess (FEAT-34 spec)."""
+    if directory is not None and is_ref(assignee):
+        return directory.matches(assignee, email)
+    if directory is not None:
+        # A module that reads no references stores a function by its name.
+        ref = directory.to_ref(assignee)
+        if ref.startswith(FUNCTION_PREFIX):
+            return directory.matches(ref, email)
     a = _norm(assignee)
     if not a:
         return False
@@ -84,7 +94,7 @@ def classify_due(due: str | None, today: date, upcoming_days: int) -> tuple[str,
 
 
 async def collect_derogation_items(db: AsyncSession, prefs: NotificationPrefs,
-                                   user: User, today: date | None = None) -> list[dict]:
+                                   user: User, today: date | None = None, directory=None) -> list[dict]:
     """Approved derogations, by end of validity: the risk owner and the
     approver are reminded ahead, and told once it has expired. Read live from
     the modules; a module that cannot be reached is simply absent."""
@@ -108,7 +118,7 @@ async def collect_derogation_items(db: AsyncSession, prefs: NotificationPrefs,
         if d.get("status") == "expired" and (cls[0] != "overdue" or cls[1] > 7):
             continue
         who = (d.get("risk_owner") or "", d.get("approver") or "")
-        if prefs.scope != "all" and not any(matches_user(w, user.email, user.name) for w in who):
+        if prefs.scope != "all" and not any(matches_user(w, user.email, user.name, directory) for w in who):
             continue
         items.append({
             "kind": cls[0], "days": cls[1], "due": (d.get("valid_until") or "")[:10],
@@ -126,6 +136,9 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
     measures behind their META-NNN group (spec: members never appear)."""
     today = today or date.today()
     wanted_modules = set(prefs.modules or [])
+    # "Mine" includes what a function I hold owns (FEAT-76).
+    from src.routes.functions import load_directory
+    directory = await load_directory(db)
 
     grouped_ids = set((await db.execute(select(MeasureGroupMember.measure_id))).scalars().all())
 
@@ -142,7 +155,7 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
         cls = classify_due(d.get("due_date"), today, prefs.upcoming_days)
         if cls is None:
             continue
-        if prefs.scope != "all" and not matches_user(d.get("assignee"), user.email, user.name):
+        if prefs.scope != "all" and not matches_user(d.get("assignee"), user.email, user.name, directory):
             continue
         items.append({
             "kind": cls[0], "days": cls[1], "due": (d.get("due_date") or "")[:10],
@@ -152,7 +165,7 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
             "group_id": "",
         })
 
-    items.extend(await collect_derogation_items(db, prefs, user, today))
+    items.extend(await collect_derogation_items(db, prefs, user, today, directory))
 
     groups = (await db.execute(
         select(MeasureGroup).where(MeasureGroup.status.in_(_OPEN_STATUSES))
@@ -161,7 +174,7 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
         cls = classify_due(g.due_date, today, prefs.upcoming_days)
         if cls is None:
             continue
-        if prefs.scope != "all" and not matches_user(g.responsible, user.email, user.name):
+        if prefs.scope != "all" and not matches_user(g.responsible, user.email, user.name, directory):
             continue
         members = (await db.execute(
             select(MeasureCache)

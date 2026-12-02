@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user
 from src.auth_common import sibling_module_role
 from src.database import get_db
+from src.directory_refs_common import is_ref
 from src.models import Application, User
 from src.routes.auth_helpers import get_project_or_404
 from src.upload_common import read_csv_upload
@@ -268,11 +269,32 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _norm_owner_email(v) -> str:
-    """FEAT-42 — server-side validation: '' or a plausible email, else 422."""
+    """FEAT-42 — server-side validation: '', a plausible email, or a reference
+    to a person (`pp:<id>`) or a function (`fn:<id>`) of the directory
+    (FEAT-76), else 422."""
     s = str(v or "").strip()
-    if s and not _EMAIL_RE.match(s):
-        raise HTTPException(status_code=422, detail="owner_email must be an email address or empty")
+    if s and not (_EMAIL_RE.match(s) or (is_ref(s) and len(s) <= 255 and " " not in s)):
+        raise HTTPException(status_code=422, detail="owner_email must be an email address, a directory reference or empty")
     return s
+
+
+async def convert_reviewers(db: AsyncSession, directory) -> int:
+    """A reviewer an older version stored by email (Pilot directory) becomes
+    a reference to the person (FEAT-76); a local user id stays as it is."""
+    changed = 0
+    for app in (await db.execute(select(Application))).scalars().all():
+        revs = list(app.reviewers or [])
+        new: list = []
+        for r in revs:
+            r = directory.to_ref(r) if "@" in str(r) else r
+            if r not in new:
+                new.append(r)
+        if new != revs:
+            app.reviewers = new
+            changed += 1
+    if changed:
+        await db.commit()
+    return changed
 
 
 def _norm_roles(v) -> list:

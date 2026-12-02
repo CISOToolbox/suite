@@ -312,6 +312,7 @@ declare var ct_bulkbar: CtBulkbarApi;
 declare var ct_modal: CtModalApi;
 /** Set by directory_picker.js (window._dirPicker) — generated decl is empty (IIFE). */
 declare var _dirPicker: (currentValue: string | null | undefined, handler: string, argsJson: string) => string;
+declare var _dirRefPicker: (currentValue: string | null | undefined, handler: string, argsJson: string) => string;
 /** Per-entity PATCH layer — does NOT exist in asset (blob autosave only); guarded by typeof. */
 declare var _persist: ((entityType: string, id: string, patch: Record<string, any>) => void) | undefined;
 /** Set by asset_api.ts on window; called as bare globals after a guard. */
@@ -321,6 +322,9 @@ declare var _setDataReady: (() => void) | undefined;
 
 /* Globals exposed on window (data-click dispatch + persistence hooks). */
 interface Window {
+    _dirResolve?: (value: string | null | undefined) => string;   /* directory_picker.js */
+    _dirFunctionsSettingsHTML?: () => string;                       /* directory_picker.js */
+    _dirFunctionsSettingsLoad?: () => void;
     /* persistence hooks redefined by asset_api.ts */
     _autoSave?: () => void;
     _cancelAutosave?: () => void;

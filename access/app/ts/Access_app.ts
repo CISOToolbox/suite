@@ -53,8 +53,8 @@ var _reviewListFilter: Record<string, boolean> | null = null;
 
 window.AI_APP_CONFIG = {
     storagePrefix: "access",
-    settingsExtraHTML: function() { return (window._ctSmtpSettingsHTML ? window._ctSmtpSettingsHTML() : "") + (window._ctProxySettingsHTML ? window._ctProxySettingsHTML() : "") + (window._ctUsersSettingsHTML ? window._ctUsersSettingsHTML() : ""); },
-    onSettingsRendered: function() { if (window._ctSmtpSettingsLoad) window._ctSmtpSettingsLoad(); if (window._ctProxySettingsLoad) window._ctProxySettingsLoad(); if (window._ctUsersSettingsLoad) window._ctUsersSettingsLoad(); }
+    settingsExtraHTML: function() { return (window._ctSmtpSettingsHTML ? window._ctSmtpSettingsHTML() : "") + (window._ctProxySettingsHTML ? window._ctProxySettingsHTML() : "") + (window._ctUsersSettingsHTML ? window._ctUsersSettingsHTML() : "") + (window._dirFunctionsSettingsHTML ? window._dirFunctionsSettingsHTML() : ""); },
+    onSettingsRendered: function() { if (window._ctSmtpSettingsLoad) window._ctSmtpSettingsLoad(); if (window._ctProxySettingsLoad) window._ctProxySettingsLoad(); if (window._ctUsersSettingsLoad) window._ctUsersSettingsLoad(); if (window._dirFunctionsSettingsLoad) window._dirFunctionsSettingsLoad(); }
 };
 
 /** Alert computed on a review entry (admin / former staff / orphan…). */
@@ -149,6 +149,9 @@ function _installLiveReload(): void {
 // NAVIGATION
 // ═══════════════════════════════════════════════════════════════
 function selectPanel(id: string): void { _panel = id; _selectedUser = _selectedApp = _selectedReview = _selectedSA = null; document.querySelector(".ct-rail, .sidebar")?.classList.remove("open"); _updateSidebarAccordion(id); renderPanel(); }
+// The names references resolve to arrive with the directory (FEAT-76).
+document.addEventListener("ct:directory", function() { if (D && D.applications) renderPanel(); });
+
 function renderPanel(): void {
     var c = document.getElementById("content")!;
     switch (_panel) {
@@ -1109,7 +1112,7 @@ function renderAppList(): string {
     var rows = D.applications.map(function(a): AccessAppRow {
         var revNames = (a.reviewers || []).map(function(rid) {
             var su = D.si_users.find(function(u) { return u.id === rid; });
-            return su ? (su.prenom + " " + su.nom).trim() : rid;
+            return su ? (su.prenom + " " + su.nom).trim() : (_dirResolve ? _dirResolve(rid) : rid);
         }).join(", ");
         return Object.assign({}, a, {
             __reviewer_names: revNames,
@@ -1418,24 +1421,23 @@ window.deleteReviewFromApp = function(reviewId) {
 };
 function saveAppField(field: string, val: string): void { if (_selectedApp === null) return; (D.applications[_selectedApp] as Record<string, unknown>)[field] = val; _save(); } window.saveAppField = saveAppField;
 
-var _ownerHandle: { getValue: () => string } | null = null;
+var _ownerHandle: { getRef: () => string } | null = null;
 var _OWNER_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 // Mount the shared user picker on the perimeter-owner slot (post-render) —
-// same pattern as the user manager picker. Stores the owner's EMAIL.
+// same pattern as the user manager picker. Stores a reference to a person or
+// a function of the directory (FEAT-76), or an email typed by hand.
 function _mountOwnerPicker(): void {
     var up = window.ct_userpicker;
     if (!up || _selectedApp === null) return;
     var a = D.applications[_selectedApp]; if (!a) return;
-    var cur = a.owner_email || "";
-    var curSu = D.si_users.find(function(x) { return !!x.email && x.email.toLowerCase() === cur.toLowerCase(); });
-    var initLabel = curSu ? ((curSu.prenom + " " + curSu.nom).trim() || curSu.email || "") : cur;
     up.mount({
         slotId: "app-owner-slot",
         pickerId: "access-app-owner",
-        value: initLabel,
+        value: a.owner_email || "",
         placeholder: t("app.owner_search"),
         directoryUrl: "api/directory",
+        refs: true,
     }).then(function(handle) {
         _ownerHandle = handle;
         ["access-app-owner-search", "access-app-owner-plain"].forEach(function(eid) {
@@ -1447,19 +1449,14 @@ function _mountOwnerPicker(): void {
     });
 }
 
-// Resolve the picked label back to an email against the referential and
-// persist it on owner_email. The backend rejects non-emails (422), so a
-// label that resolves to nothing is refused here with a status message.
+// Persist the picked owner: a reference, or a typed email. The backend
+// rejects anything else (422), so other free text is refused here.
 function _commitOwner(): void {
     if (_selectedApp === null || !_ownerHandle) return;
     var a = D.applications[_selectedApp]; if (!a) return;
-    var label = (_ownerHandle.getValue() || "").trim();
-    var su = D.si_users.find(function(x) {
-        return ((x.prenom + " " + x.nom).trim() === label)
-            || (!!x.email && x.email.toLowerCase() === label.toLowerCase());
-    });
-    var val = su ? (su.email || "") : label;
-    if (val && !_OWNER_EMAIL_RE.test(val)) {
+    var val = (_ownerHandle.getRef() || "").trim();
+    var isRef = val.indexOf("pp:") === 0 || val.indexOf("fn:") === 0;
+    if (val && !isRef && !_OWNER_EMAIL_RE.test(val)) {
         showStatus(t("app.owner_invalid"), true);
         return;
     }
@@ -1947,7 +1944,7 @@ function _openNonConformeMeasureModal(r: AccessReview, entry: AccessReviewEntry,
                 { value: "termine",  label: t("measure.s.termine") }
             ],
             defaultStatus: "a_faire",
-            ownerPicker: { pickerId: "access-nc-measure-owner", directoryUrl: "api/directory" },
+            ownerPicker: { pickerId: "access-nc-measure-owner", directoryUrl: "api/directory", refs: true },
             // FEAT-45 — the other treatment of an anomaly: a derogation instead of a measure.
             extraButtons: [{ id: "derog", label: t("review.derogation_btn"), result: function() { return { __derogation: true }; } }]
         }
@@ -2315,7 +2312,7 @@ function renderMeasureList(): string {
             { key: "statut", label: t("measure.statut"), width: "110px",
               render: function(m: Record<string, any>) { return _accessMeasureStatusBadge(m.statut); } },
             { key: "responsable", label: t("measure.responsable"),
-              render: function(m: Record<string, any>) { return esc(m.responsable || ""); } },
+              render: function(m: Record<string, any>) { return esc(_dirResolve ? _dirResolve(m.responsable) : (m.responsable || "")); } },
             { key: "echeance", label: t("measure.echeance"), width: "120px",
               render: function(m: Record<string, any>) { return esc(m.echeance || ""); } }
         ]
@@ -2366,7 +2363,7 @@ window._editAccessMeasureRow = function(row) {
             { value: "termine",  label: t("measure.s.termine") }
         ],
         defaultStatus: "a_faire",
-        ownerPicker: { pickerId: "access-measure-owner", directoryUrl: "api/directory" },
+        ownerPicker: { pickerId: "access-measure-owner", directoryUrl: "api/directory", refs: true },
         onAddNote: function(_entry, fullLog) {
             (m as Record<string, any>).progress_log = fullLog;
             var pid = (window as Window).getActiveProjectId ? getActiveProjectId() : null;
@@ -2460,7 +2457,7 @@ function addMeasure(): void {
             { value: "termine",  label: t("measure.s.termine") }
         ],
         defaultStatus: "a_faire",
-        ownerPicker: { pickerId: "access-measure-owner", directoryUrl: "api/directory" }
+        ownerPicker: { pickerId: "access-measure-owner", directoryUrl: "api/directory", refs: true }
     }).then(function(result) {
         if (!result) return;
         var m: AccessMeasure = {
@@ -2979,7 +2976,7 @@ function _ncOptions(): CtNcOptions {
                     title: t("measure.new"),
                     hideFields: ["type", "statut"],
                     titleRequired: true,
-                    ownerPicker: { pickerId: "access-nc-measure-owner", directoryUrl: "api/directory" }
+                    ownerPicker: { pickerId: "access-nc-measure-owner", directoryUrl: "api/directory", refs: true }
                 }).then(function(data: any) {
                     if (!data || data.__deleted || !pid) return null;
                     return AccessAPI.createMeasure(pid, { title: data.title, description: data.description || "",

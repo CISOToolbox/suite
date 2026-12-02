@@ -216,6 +216,9 @@ async def update_measure(
         mod = result.scalar_one_or_none()
         if not mod:
             raise HTTPException(status_code=404, detail="Module not found")
+        if "assignee" in patch_data:                # a module that does not read references (FEAT-76)
+            from src.routes.functions import load_directory, value_for_module
+            patch_data["assignee"] = value_for_module(await load_directory(db), mc.module, patch_data["assignee"])
         await write_back_measure(mc, patch_data, mod, raise_on_error=True)
 
     # Update local cache
