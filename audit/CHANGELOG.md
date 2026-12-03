@@ -3,6 +3,43 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 1.4.0 — 2026-12-02
+
+### Added
+
+- The shared directory serves the organisation's functions and, on request, the people who left; the pickers no longer offer people who left (shared)
+- A bulk selection can stand for more items than its keys, with a change callback (shared)
+- Finding view target can link to a page (shared)
+- Typed date field and calendar for every date input (frontend)
+
+### Fixed
+
+- A modal window takes the size it asks for (shared)
+- A webapp mends only revocations that have no date, not one made with no evaluator named
+- An automatic revocation is journaled, and a webapp's older revocations get their who and when at load
+- A derogation's revocation has its own who and when, the approval stays
+- The downloaded files have English names (front)
+- French exports keep their wording
+- The last shared texts come from the dictionaries (front)
+- Texts held in one language are English
+- The shared widgets take their texts from the dictionaries (front)
+- A language nobody chose is English (api)
+- Digest e-mails, sync errors and the default project name are written in English (api)
+- A duplicated audit, an incomplete import and a connector test read in English (api)
+- Generated texts use the words of the interface (api)
+- Generated measures, findings and register checks are written in English (api)
+- Module texts follow the interface language (dashboard)
+- The error messages of every module are written in English (api)
+- Filter pills are 36 px high under 768 px (frontend)
+- Finding view target styled by shared classes (shared)
+- Scope the date guard to its modal or form (frontend)
+- Show a visible message under an invalid date entry (frontend)
+- Keep the calendar open while it re-renders (frontend)
+
+### Maintenance
+
+- Remove two shared widgets the page never loads
+
 ## 1.3.0 — 2026-11-07
 
 ### Added

@@ -3,6 +3,53 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 0.15.0 — 2026-12-03
+
+### Modules
+
+- pilot: 1.5.0 → **1.6.0**
+- risk: 1.3.0 → **1.4.0**
+- compliance: 1.3.0 → **1.4.0**
+- audit: 1.3.0 → **1.4.0**
+- vendor: 1.6.0 → **1.7.0**
+- asset: 1.4.0 → **1.5.0**
+- access: 1.5.0 → **1.6.0**
+- surface: 1.8.0 → **1.9.0**
+- appsec: 1.5.0 → **1.6.0**
+- watch: 1.3.0 → **1.4.0**
+
+### Upgrade notes
+
+- Deploy Pilot 1.6.0 before or with the other modules: owner and responsible fields now store directory references (`pp:` / `fn:`), which an older Pilot shows raw.
+- At first start, each module converts, idempotently, the owner and responsible values that designate one person or one function into references.
+
+### Added
+
+- Functions of the organisation ("CISO", "IT department") held by people of Pilot's directory, usable as owners and responsibles across the modules; a function notifies each of its active holders
+- Owner and responsible fields reference a person or a function, so a renamed person or function never leaves a stale value
+- Keep Pilot's accounts and match review accounts by login on the perimeter
+- A user's status and contract type in Pilot's words (export schema rev 2)
+- Every proof has a source, kept by the server (export schema rev 2)
+
+### Fixed
+
+- Drop the users' account state and last login, export schema rev 4
+- A language is read with its surrounding spaces removed (ai)
+- The digest is written in English, in French on request
+- A duplicated audit, an incomplete import and a connector test read in English (api)
+- The scan timeout message is written in English (api)
+- Texts built in pieces or stored as notes are written in English (api)
+- Generated measures, findings and register checks are written in English (api)
+- The error messages of every module are written in English (api)
+
+### Changed
+
+- Compress text answers and serve HTTP/2 in the proxy (suite)
+
+### Tests
+
+- The English sweep reads more of the backend and the frontend, with one case for each of its rules
+
 ## 0.14.0 — 2026-11-08
 
 ### Modules
