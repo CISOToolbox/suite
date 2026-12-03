@@ -519,8 +519,12 @@ async def sync_si_users_from_pilot(
                 su.nom = p["nom"]; changed = True
             if p.get("prenom") and su.prenom != p["prenom"]:
                 su.prenom = p["prenom"]; changed = True
-            if p.get("fonction") and su.fonction != p["fonction"]:
-                su.fonction = p["fonction"]; changed = True
+            # Pilot holds the functions of the rows it feeds, like the other
+            # locked fields: one removed there is removed here. A row Pilot
+            # takes over keeps the function typed in Access unless Pilot gives one.
+            fonction = str(p.get("fonction") or "")[:255]
+            if "fonction" in p and (su.fonction or "") != fonction and (fonction or su.sync_source == "pilot"):
+                su.fonction = fonction; changed = True
             statut, contrat = pilot_status(p, (su.statut, su.type_compte))
             if (su.statut, su.type_compte) != (statut, contrat):
                 su.statut, su.type_compte = statut, contrat; changed = True

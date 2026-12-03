@@ -14,6 +14,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from src.routes import directory as d  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_functions(monkeypatch):
+    """These fake sessions hold people only: nobody holds a function."""
+    async def none(db, ids=None):
+        return {}
+    monkeypatch.setattr(d, "_held_functions", none)
+
+
 def test_a_departure_date_is_kept_for_a_person_who_left_only():
     assert d._departure("inactif", "2026-10-31") == "2026-10-31"
     assert d._departure("actif", "2026-10-31") is None

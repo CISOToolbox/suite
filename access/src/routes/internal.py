@@ -853,7 +853,10 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
             su.nom = nom_val or su.nom
             su.prenom = prenom_val or su.prenom
             su.email = email_val or su.email
-            su.fonction = fonction_val or su.fonction
+            # Pilot holds the functions of the rows it feeds, removals included;
+            # a row it takes over keeps the function typed in Access unless Pilot gives one.
+            if "fonction" in p and (fonction_val or su.sync_source == "pilot"):
+                su.fonction = fonction_val
             su.statut, su.type_compte = pilot_status(p, (su.statut or "actif", su.type_compte or "interne"))
             su.sync_source = "pilot"
             touched_projects.add(su.project_id)

@@ -15,6 +15,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 from src.routes import directory as d  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _no_functions(monkeypatch):
+    """These fake sessions hold people only: nobody holds a function."""
+    async def none(db, ids=None):
+        return {}
+    monkeypatch.setattr(d, "_held_functions", none)
+
+
 def test_status_and_contract_are_checked_apart():
     assert d._status("Recrutement", "Externe") == ("recrutement", "externe")
     assert d._status("", "") == ("actif", "")                                   # contract not given

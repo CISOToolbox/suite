@@ -94,3 +94,93 @@ async def test_an_unknown_function_is_refused(db):
         with pytest.raises(HTTPException) as e:
             await d.update_personnel(people["a.durand@medsecure.example"], {"functions": bad}, user=None, db=db)
         assert e.value.status_code == 400
+
+
+# BUG-167 — the modules receive the functions a person holds, all of them.
+
+@pytest.fixture
+def pushed(monkeypatch):
+    sent: list[dict] = []
+
+    async def push(db, payload, exclude_module=None):
+        sent.extend(payload if isinstance(payload, list) else [payload])
+    monkeypatch.setattr(d, "_push_personnel_to_modules", push)
+    return sent
+
+
+async def test_the_modules_receive_every_function_held_in_name_order(db, pushed):
+    people, fns = await _ids(db)
+    pid = people["a.durand@medsecure.example"]
+    await d.update_personnel(pid, {"functions": [str(fns["DPO"]), str(fns["CISO"])]}, user=None, db=db)
+    assert pushed[-1]["personnel"]["fonction"] == "CISO, DPO"
+    listed = {p["email"]: p["fonction"] for p in await d._module_dicts(db, list((await db.execute(select(Personnel))).scalars()))}
+    assert listed["a.durand@medsecure.example"] == "CISO, DPO"
+
+
+async def test_without_functions_the_text_entered_before_stays(db, pushed):
+    people, _ = await _ids(db)
+    p = await db.get(Personnel, people["a.durand@medsecure.example"])
+    p.fonction = "Head of IT"
+    await db.commit()
+    assert (await d._module_dict(db, p))["fonction"] == "Head of IT"
+    # The admin view keeps the free text as it is (the functions are listed apart).
+    assert d._to_dict(p)["fonction"] == "Head of IT"
+
+
+async def test_a_function_change_reaches_its_holders_past_and_present(db, pushed):
+    from src.routes import functions as fr
+    people, fns = await _ids(db)
+    alice, fed = people["a.durand@medsecure.example"], people["hr@medsecure.example"]
+    await fr.update_function(fns["CISO"], {"members": [str(alice)]}, user=None, db=db)
+    assert {p["personnel"]["email"]: p["personnel"]["fonction"] for p in pushed} == {"a.durand@medsecure.example": "CISO"}
+    pushed.clear()
+    await fr.update_function(fns["CISO"], {"nom": "RSSI", "members": [str(fed)]}, user=None, db=db)
+    got = {p["personnel"]["email"]: p["personnel"]["fonction"] for p in pushed}
+    assert got == {"a.durand@medsecure.example": "", "hr@medsecure.example": "RSSI"}
+    pushed.clear()
+    await fr.delete_function(fns["CISO"], user=None, db=db)
+    assert {p["personnel"]["email"]: p["personnel"]["fonction"] for p in pushed} == {"hr@medsecure.example": ""}
+
+
+async def test_the_text_entered_before_does_not_come_back_once_functions_are_held(db, pushed):
+    from src.routes import functions as fr
+    people, fns = await _ids(db)
+    pid = people["a.durand@medsecure.example"]
+    p = await db.get(Personnel, pid)
+    p.fonction = "RSSI"
+    await db.commit()
+    await d.update_personnel(pid, {"functions": [str(fns["CISO"])]}, user=None, db=db)
+    await d.update_personnel(pid, {"functions": []}, user=None, db=db)
+    assert pushed[-1]["personnel"]["fonction"] == ""
+    # Same through the function's window, and a deleted function.
+    p.fonction = "RSSI"
+    await db.commit()
+    await fr.update_function(fns["DPO"], {"members": [str(pid)]}, user=None, db=db)
+    p.fonction = "RSSI"                                 # the delete clears it on its own
+    await db.commit()
+    await fr.delete_function(fns["DPO"], user=None, db=db)
+    assert pushed[-1]["personnel"]["fonction"] == ""
+
+
+async def test_no_function_given_or_held_keeps_the_text_entered_before(db, pushed):
+    people, _ = await _ids(db)
+    pid = people["a.durand@medsecure.example"]
+    p = await db.get(Personnel, pid)
+    p.fonction = "Head of IT"
+    await db.commit()
+    await d.update_personnel(pid, {"functions": []}, user=None, db=db)
+    assert pushed[-1]["personnel"]["fonction"] == "Head of IT"
+
+
+async def test_a_new_function_reaches_its_holders(db, pushed):
+    from src.routes import functions as fr
+    people, _ = await _ids(db)
+    await fr.create_function({"nom": "Head of IT", "members": [str(people["a.durand@medsecure.example"])]}, user=None, db=db)
+    assert pushed[-1]["personnel"]["fonction"] == "Head of IT"
+
+
+def test_the_joined_names_keep_whole_names_within_the_column():
+    names = ["B" * 200, "A" * 100]
+    assert d._joined(names) == "A" * 100
+    assert d._joined(["DPO", "ciso"]) == "ciso, DPO"
+    assert d._joined(["Z" * 300]) == "Z" * 255
