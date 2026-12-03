@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth import get_current_user, require_admin
@@ -295,6 +295,58 @@ def _to_dict(p: Personnel) -> dict:
     }
 
 
+async def _held_functions(db: AsyncSession, ids: list[uuid.UUID] | None = None) -> dict[uuid.UUID, str]:
+    """The names of the functions each person holds, joined in name order."""
+    q = select(OrgFunctionMember.personnel_id, OrgFunction.nom).join(
+        OrgFunction, OrgFunction.id == OrgFunctionMember.function_id)
+    if ids is not None:
+        if not ids:
+            return {}
+        q = q.where(OrgFunctionMember.personnel_id.in_(ids))
+    held: dict[uuid.UUID, list[str]] = {}
+    for pid, name in (await db.execute(q)).all():
+        held.setdefault(pid, []).append(name or "")
+    return {pid: _joined(names) for pid, names in held.items()}
+
+
+def _joined(names: list[str], limit: int = 255) -> str:
+    """The names in order, as many whole ones as the modules' column holds."""
+    out = ""
+    for name in sorted(names, key=str.casefold):
+        nxt = f"{out}, {name}" if out else name
+        if len(nxt) > limit:
+            break
+        out = nxt
+    return out or sorted(names, key=str.casefold)[0][:limit]
+
+
+async def _module_dicts(db: AsyncSession, people: list[Personnel], everyone: bool = False) -> list[dict]:
+    """A person as the modules receive it: ``fonction`` is the functions the
+    person holds, or the free text entered before functions existed.
+    ``everyone``: the whole directory, read without a list of ids."""
+    held = await _held_functions(db, None if everyone else [p.id for p in people])
+    out = []
+    for p in people:
+        d = _to_dict(p)
+        if p.id in held:
+            d["fonction"] = held[p.id]
+        out.append(d)
+    return out
+
+
+async def _module_dict(db: AsyncSession, p: Personnel) -> dict:
+    return (await _module_dicts(db, [p]))[0]
+
+
+async def push_people(db: AsyncSession, ids: set[uuid.UUID]) -> None:
+    """Broadcast the people whose functions changed: the modules keep each
+    person's functions in their ``fonction``."""
+    if not ids:
+        return
+    people = (await db.execute(select(Personnel).where(Personnel.id.in_(ids)))).scalars().all()
+    await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": d} for d in await _module_dicts(db, list(people))])
+
+
 async def _set_functions(db: AsyncSession, person_id: uuid.UUID, raw: object) -> None:
     """The functions the person holds (FEAT-76): ``raw`` is the full list of
     function ids, the memberships not in it are dropped."""
@@ -311,9 +363,20 @@ async def _set_functions(db: AsyncSession, person_id: uuid.UUID, raw: object) ->
         missing = ids - set(found)
         if missing:
             raise HTTPException(status_code=400, detail=f"Unknown function: {sorted(map(str, missing))[0]}")
+    held_before = (await db.execute(select(OrgFunctionMember.function_id)
+                                    .where(OrgFunctionMember.personnel_id == person_id).limit(1))).first()
     await db.execute(delete(OrgFunctionMember).where(OrgFunctionMember.personnel_id == person_id))
     for fid in ids:
         db.add(OrgFunctionMember(function_id=fid, personnel_id=person_id))
+    if ids or held_before:
+        await clear_free_text(db, ids={person_id})
+
+
+async def clear_free_text(db: AsyncSession, ids: set[uuid.UUID]) -> None:
+    """A person given a function no longer has the free text entered before
+    functions existed: removing that function later leaves them without one,
+    not with the old text back."""
+    await db.execute(update(Personnel).where(Personnel.id.in_(ids), Personnel.fonction != "").values(fonction=""))
 
 
 # ── Admin CRUD routes (requires auth) ──────────────────────────
@@ -354,7 +417,7 @@ async def create_personnel(body: dict, user: User = Depends(get_current_user), d
     await db.commit()
     await db.refresh(p)
     # Broadcast to modules (fire-and-forget)
-    await _push_personnel_to_modules(db, {"action": "upsert", "personnel": _to_dict(p)})
+    await _push_personnel_to_modules(db, {"action": "upsert", "personnel": await _module_dict(db, p)})
     return _to_dict(p)
 
 
@@ -379,7 +442,7 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
         await db.commit()
         await db.refresh(p)
         # Access too: it keeps the accounts Pilot gives, on the rows its HR connector holds.
-        await _push_personnel_to_modules(db, {"action": "upsert", "personnel": _to_dict(p)})
+        await _push_personnel_to_modules(db, {"action": "upsert", "personnel": await _module_dict(db, p)})
         return _to_dict(p)
     old_email = p.email
     if "statut" in body or "type_contrat" in body:
@@ -403,7 +466,7 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
     await db.refresh(p)
     # Broadcast to modules (fire-and-forget). Include old_email so
     # downstream modules can match rows even if email changed.
-    payload = {"action": "upsert", "personnel": _to_dict(p)}
+    payload = {"action": "upsert", "personnel": await _module_dict(db, p)}
     if old_email and old_email != p.email:
         payload["old_email"] = old_email
     await _push_personnel_to_modules(db, payload)
@@ -530,7 +593,7 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
     await db.commit()
     for p in touched.values():
         await db.refresh(p)
-    await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": _to_dict(p)} for p in touched.values()])
+    await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": d} for d in await _module_dicts(db, list(touched.values()))])
     return {"imported": imported, "accounts": accounts, "unreadable": unreadable}
 
 
@@ -544,7 +607,7 @@ async def internal_directory(request: Request, include_inactive: bool = False, d
     _check_service_token(request)
     query = select(Personnel) if include_inactive else select(Personnel).where(Personnel.statut != "inactif")
     result = await db.execute(query.order_by(Personnel.nom, Personnel.prenom))
-    return [_to_dict(p) for p in result.scalars().all()]
+    return await _module_dicts(db, list(result.scalars().all()), everyone=True)
 
 
 @router.post("/api/internal/directory", status_code=201)
@@ -579,7 +642,7 @@ async def internal_create_personnel(request: Request, body: dict, db: AsyncSessi
     await _sync_to_users(db, email, name)
     await db.commit()
     await db.refresh(p)
-    await _push_personnel_to_modules(db, {"action": "upsert", "personnel": _to_dict(p)})
+    await _push_personnel_to_modules(db, {"action": "upsert", "personnel": await _module_dict(db, p)})
     return _to_dict(p)
 
 
@@ -638,5 +701,6 @@ async def internal_directory_from_access(request: Request, body: dict, db: Async
     # Re-broadcast to the OTHER modules (risk, compliance, …) but NOT Access.
     for p in touched:
         await db.refresh(p)
-        await _push_personnel_to_modules(db, {"action": "upsert", "personnel": _to_dict(p)}, exclude_module="access")
+    await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": d} for d in await _module_dicts(db, touched)],
+                                     exclude_module="access")
     return {"created": created, "updated": updated, "skipped": skipped, "total": len(users)}

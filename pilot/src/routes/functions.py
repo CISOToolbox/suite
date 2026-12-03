@@ -19,7 +19,7 @@ from src.auth import get_current_user, require_admin
 from src.database import get_db
 from src.directory_refs_common import Directory, is_ref
 from src.models import OrgFunction, OrgFunctionMember, Personnel, User
-from src.routes.directory import _check_service_token, _to_dict as _person_dict
+from src.routes.directory import _check_service_token, _to_dict as _person_dict, clear_free_text, push_people
 
 router = APIRouter(tags=["functions"])
 
@@ -90,9 +90,13 @@ async def _set_members(db: AsyncSession, function_id: uuid.UUID, raw: object) ->
         missing = ids - set(found)
         if missing:
             raise HTTPException(status_code=400, detail=f"Unknown person: {sorted(map(str, missing))[0]}")
+    before = set((await db.execute(select(OrgFunctionMember.personnel_id)
+                                   .where(OrgFunctionMember.function_id == function_id))).scalars().all())
     await db.execute(delete(OrgFunctionMember).where(OrgFunctionMember.function_id == function_id))
     for pid in ids:
         db.add(OrgFunctionMember(function_id=function_id, personnel_id=pid))
+    if ids | before:
+        await clear_free_text(db, ids | before)
 
 
 async def _unique_name(db: AsyncSession, name: str, exclude: uuid.UUID | None = None) -> None:
@@ -124,6 +128,7 @@ async def create_function(body: dict, user: Optional[User] = Depends(get_current
     await db.flush()
     await _set_members(db, f.id, body.get("members") or [])
     await db.commit()
+    await push_people(db, set((await _members(db)).get(f.id, [])))
     return await _one(db, f.id)
 
 
@@ -133,6 +138,7 @@ async def update_function(function_id: uuid.UUID, body: dict, user: Optional[Use
     f = await db.get(OrgFunction, function_id)
     if not f:
         raise HTTPException(status_code=404, detail="Function not found")
+    before = set((await _members(db)).get(f.id, []))
     if "nom" in body:
         name = _name(body.get("nom"))
         await _unique_name(db, name, exclude=f.id)
@@ -143,6 +149,8 @@ async def update_function(function_id: uuid.UUID, body: dict, user: Optional[Use
         await _set_members(db, f.id, body.get("members"))
     f.updated_at = datetime.now(timezone.utc)
     await db.commit()
+    if "nom" in body or "members" in body:          # the holders, past and present, carry its name
+        await push_people(db, before | set((await _members(db)).get(f.id, [])))
     return await _one(db, f.id)
 
 
@@ -152,8 +160,12 @@ async def delete_function(function_id: uuid.UUID, user: Optional[User] = Depends
     f = await db.get(OrgFunction, function_id)
     if not f:
         raise HTTPException(status_code=404, detail="Function not found")
+    holders = set((await _members(db)).get(f.id, []))
+    if holders:
+        await clear_free_text(db, holders)
     await db.delete(f)
     await db.commit()
+    await push_people(db, holders)
 
 
 @router.get("/api/internal/directory/functions")
