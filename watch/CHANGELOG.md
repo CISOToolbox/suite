@@ -3,6 +3,48 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 1.4.0 — 2026-12-02
+
+### Added
+
+- The shared directory serves the organisation's functions and, on request, the people who left; the pickers no longer offer people who left (shared)
+- A bulk selection can stand for more items than its keys, with a change callback (shared)
+- Finding view target can link to a page (shared)
+- Typed date field and calendar for every date input (frontend)
+
+### Fixed
+
+- A modal window takes the size it asks for (shared)
+- A webapp mends only revocations that have no date, not one made with no evaluator named
+- An automatic revocation is journaled, and a webapp's older revocations get their who and when at load
+- A derogation's revocation has its own who and when, the approval stays
+- A language is read with its surrounding spaces removed (ai)
+- The digest language is read with its surrounding spaces
+- The last shared texts come from the dictionaries (front)
+- Texts held in one language are English
+- The shared widgets take their texts from the dictionaries (front)
+- The digest is written in English, in French on request
+- A language nobody chose is English (api)
+- Reword the Asset digest introduction and the Watch page (api)
+- The page shown for a digest without archived content is written in English
+- Digest e-mails, sync errors and the default project name are written in English (api)
+- The error messages of every module are written in English (api)
+- Filter pills are 36 px high under 768 px (frontend)
+- Finding view target styled by shared classes (shared)
+- Scope the date guard to its modal or form (frontend)
+- Show a visible message under an invalid date entry (frontend)
+- Keep the calendar open while it re-renders (frontend)
+
+### Changed
+
+- One reading of the language for the prompt and the cached row
+
+### Tests
+
+- The analysis cache is read by an equality and its row returned
+- The analysis cache is read for the language asked
+- The analyses of a digest are asked in its language
+
 ## 1.3.0 — 2026-11-07
 
 ### Added

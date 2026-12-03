@@ -3,6 +3,51 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 1.5.0 — 2026-12-02
+
+### Added
+
+- Owner and responsible pickers offer the organisation's functions above the people, and store a reference that follows a renamed person or function (shared)
+- Without Pilot, the module keeps its own functions, managed in its settings (shared)
+- Owners and measure responsibles reference a person or a function
+- A bulk selection can stand for more items than its keys, with a change callback (shared)
+- Finding view target can link to a page (shared)
+- Typed date field and calendar for every date input (frontend)
+
+### Fixed
+
+- People who left keep their name where they own something; a notification run waits while Pilot cannot be read; switching the directory source carries the references over and is refused while Pilot cannot be read (shared)
+- A modal window takes the size it asks for (shared)
+- A webapp mends only revocations that have no date, not one made with no evaluator named
+- An automatic revocation is journaled, and a webapp's older revocations get their who and when at load
+- A derogation's revocation has its own who and when, the approval stays
+- The downloaded files have English names (front)
+- A language is read with its surrounding spaces removed (ai)
+- The remaining texts held in one language are English
+- The last shared texts come from the dictionaries (front)
+- A generated measure spells "license" like the interface
+- Texts held in one language are English
+- The shared widgets take their texts from the dictionaries (front)
+- Prompts are written in English and name the language of the answer (ai)
+- Reword the Asset digest introduction and the Watch page (api)
+- Digest e-mails use the words of the interface (api)
+- Digest e-mails, sync errors and the default project name are written in English (api)
+- The donut sublabel, never drawn, keeps one language (dashboard)
+- Generated measures, findings and register checks are written in English (api)
+- Connector forms read in the interface language (connectors)
+- Module texts follow the interface language (dashboard)
+- The error messages of every module are written in English (api)
+- Filter pills are 36 px high under 768 px (frontend)
+- Finding view target styled by shared classes (shared)
+- Scope the date guard to its modal or form (frontend)
+- Show a visible message under an invalid date entry (frontend)
+- Keep the calendar open while it re-renders (frontend)
+
+### Tests
+
+- Each route hands the language of its request to the prompt (ai)
+- The prompt is read for every spelling of the language (ai)
+
 ## 1.4.0 — 2026-11-07
 
 ### Added
