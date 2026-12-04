@@ -12,7 +12,6 @@ cryptography==50.0.0
 setuptools==84.1.0
 # Phase 3: feed ingestion (NVD, OSV, CISA KEV, CERT-FR) + version-range matching.
 feedparser==6.0.11
-beautifulsoup4==4.13.3
 python-dateutil==2.9.0.post0
 packaging==25.0
 # --- transitive pins (security, wave 2) ---
