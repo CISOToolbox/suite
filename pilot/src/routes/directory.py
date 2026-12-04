@@ -12,9 +12,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import get_current_user, require_admin
+from src.auth import get_current_user, require_admin, require_writer
 from src.database import get_db
 from src.models import ModuleRegistry, OrgFunction, OrgFunctionMember, Personnel, User
+from src.routes.auth import email_domain_allowed
 from src.upload_common import read_csv_upload
 
 router = APIRouter(tags=["directory"])
@@ -107,10 +108,22 @@ async def _push_personnel_to_modules(db: AsyncSession, payload: dict | list[dict
         task.add_done_callback(_PERSONNEL_PUSH_BG_TASKS.discard)
 
 
+def _is_admin(user: User | None) -> bool:
+    """`user is None` = auth disabled = admin."""
+    return user is None or user.role == "admin"
+
+
+def _allowed_email(email: str) -> None:
+    """A directory entry stands for someone of the organisation: its address
+    is one the suite would let sign in (ALLOWED_EMAIL_DOMAINS)."""
+    if not email_domain_allowed(email):
+        raise HTTPException(status_code=422, detail="Email domain not allowed")
+
+
 async def _sync_to_users(db: AsyncSession, email: str, name: str):
     """Create a User record with role=pending and no modules if not exists."""
     email = (email or "").strip().lower()
-    if not email:
+    if not email or not email_domain_allowed(email):
         return
     existing = await db.execute(select(User).where(User.email == email))
     if existing.scalar_one_or_none():
@@ -379,7 +392,7 @@ async def clear_free_text(db: AsyncSession, ids: set[uuid.UUID]) -> None:
     await db.execute(update(Personnel).where(Personnel.id.in_(ids), Personnel.fonction != "").values(fonction=""))
 
 
-# ── Admin CRUD routes (requires auth) ──────────────────────────
+# ── CRUD routes: any account that writes (a viewer reads) ──────
 
 @router.get("/api/directory")
 async def list_personnel(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
@@ -389,10 +402,11 @@ async def list_personnel(user: User = Depends(get_current_user), db: AsyncSessio
 
 @router.post("/api/directory", status_code=201)
 async def create_personnel(body: dict, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     email = (body.get("email") or "").strip().lower()
     if not email:
         raise HTTPException(status_code=400, detail="Email required")
+    _allowed_email(email)
     manager_email = (body.get("manager_email") or "").strip().lower()
     existing = await db.execute(select(Personnel).where(Personnel.email == email))
     if existing.scalar_one_or_none():
@@ -423,7 +437,7 @@ async def create_personnel(body: dict, user: User = Depends(get_current_user), d
 
 @router.patch("/api/directory/{person_id}")
 async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     p = await db.get(Personnel, person_id)
     if not p:
         raise HTTPException(status_code=404, detail="Person not found")
@@ -445,6 +459,12 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
         await _push_personnel_to_modules(db, {"action": "upsert", "personnel": await _module_dict(db, p)})
         return _to_dict(p)
     old_email = p.email
+    if "email" in body and str(body["email"] or "").strip().lower() != (old_email or "").strip().lower():
+        # The directory is the suite's: every module sends a person's notices
+        # to this address. Moving it is an administrator's.
+        if not _is_admin(user):
+            raise HTTPException(status_code=403, detail="Changing a person's email is an administrator's")
+        _allowed_email(str(body["email"] or ""))
     if "statut" in body or "type_contrat" in body:
         p.statut, p.type_contrat = _status(body.get("statut"), body.get("type_contrat"),
                                            (p.statut or "actif", p.type_contrat or ""))
@@ -475,12 +495,14 @@ async def update_personnel(person_id: uuid.UUID, body: dict, user: User = Depend
 
 @router.delete("/api/directory/{person_id}", status_code=204)
 async def delete_personnel(person_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     p = await db.get(Personnel, person_id)
     if not p:
         raise HTTPException(status_code=404, detail="Person not found")
     if (p.sync_source or "") == "access":
         raise HTTPException(status_code=403, detail="This person is managed by Access (HR connector): deletion is disabled in Pilot.")
+    if not _is_admin(user) and p.email and (await db.execute(select(User.id).where(User.email == p.email.lower()))).first():
+        raise HTTPException(status_code=403, detail="This person has a Pilot account: deleting them is an administrator's")
     snapshot = _to_dict(p)
     await db.delete(p)
     await db.commit()
@@ -556,6 +578,9 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
                 continue
         p = people.get(email)
         if p is None:
+            if not email_domain_allowed(email):
+                unreadable += 1                         # an address outside the organisation: left out, and counted
+                continue
             manager_email = (mapped.get("manager_email") or "").strip().lower()
             try:
                 statut, type_contrat = _status(_CSV_WORDS.get((mapped.get("statut") or "").strip().lower(), mapped.get("statut")),

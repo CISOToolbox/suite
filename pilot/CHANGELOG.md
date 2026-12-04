@@ -3,6 +3,12 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 1.6.1 — 2026-12-03
+
+### Fixed
+
+- The modules receive every function a person holds and follow a function's changes; a removed function leaves no old text behind
+
 ## 1.6.0 — 2026-12-02
 
 ### Added

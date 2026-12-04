@@ -60,6 +60,11 @@ _ALLOWED_EMAIL_DOMAINS = tuple(
     if d.strip()
 )
 
+
+def email_domain_allowed(email: str) -> bool:
+    """Whether an address may hold an account (and, in the directory, an entry)."""
+    return not _ALLOWED_EMAIL_DOMAINS or (email or "").strip().lower().rpartition("@")[2] in _ALLOWED_EMAIL_DOMAINS
+
 _oidc_endpoints: dict | None = None
 
 
@@ -437,7 +442,7 @@ async def _upsert_user(db: AsyncSession, email: str, name: str, picture: str, pr
     # Normalize email to lowercase so identical addresses with different
     # casings (john@x.com vs JOHN@x.com) resolve to a single user account.
     email = (email or "").strip().lower()
-    if _ALLOWED_EMAIL_DOMAINS and email.rpartition("@")[2] not in _ALLOWED_EMAIL_DOMAINS:
+    if not email_domain_allowed(email):
         raise HTTPException(status_code=403, detail="Email domain not allowed")
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
