@@ -262,6 +262,12 @@ mark.admin-term {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+.proof-card__icon {
+    display: inline-block;
+    width: 1.1em;
+    text-align: center;
+    font-weight: 700;
+}
 .proof-card__date {
     flex: 0 0 auto;
     padding: 4px 8px;

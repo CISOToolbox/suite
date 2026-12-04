@@ -227,57 +227,56 @@ function _genId(prefix, arr) { var max = 0; arr.forEach(function (x) { var n = p
     max = n; }); return prefix + String(max + 1).padStart(3, "0"); }
 function _today() { return new Date().toISOString().split("T")[0]; }
 function _compTag(ok) { return '<span class="ct-compliance-tag ' + (ok ? "ok" : "ko") + '">' + (ok ? "✓" : "✗") + '</span>'; }
-// Sensibilisation card: connector-driven cumulative training history + computed
-// compliance (read-only). Falls back to the manual proof card when there is no
-// PSAT history yet (users not covered by the awareness connector).
+// Awareness summary of a user's cumulative PSAT history: campaigns completed on
+// time (by their due date, or with no due date to miss), completed late, and
+// overdue (not completed, due date passed). Campaigns still in progress are
+// not counted. Dates compare on their YYYY-MM-DD prefix.
+function _sensiSummary(hist, today) {
+    var res = { onTime: 0, late: 0, overdue: 0 };
+    Object.keys(hist || {}).forEach(function (name) {
+        var e = hist[name] || {};
+        var due = String(e.due_date || "").slice(0, 10);
+        var done = String(e.completion_date || "").slice(0, 10);
+        if (e.completed) {
+            if (due && done && done > due)
+                res.late++;
+            else
+                res.onTime++;
+        }
+        else if (due && due < today) {
+            res.overdue++;
+        }
+    });
+    return res;
+}
+// Sensibilisation card: computed compliance (read-only) and a summary of the
+// connector-driven training history. Falls back to the manual proof card when
+// there is no PSAT history yet (users not covered by the awareness connector).
 function _sensibilisationCard(u) {
     var hist = (u && u.sensibilisation_history) || {};
-    var camps = Object.keys(hist);
-    if (camps.length === 0) {
+    if (Object.keys(hist).length === 0) {
         return _proofCard("sensibilisation", t("user.sensibilisation"), u.sensibilisation, u.sensibilisation_date, u.sensibilisation_justification, "sensibilisation", "sensibilisation_date", "sensibilisation_justification");
     }
-    var today = new Date().toISOString().slice(0, 10);
     var ok = !!u.sensibilisation;
+    var sum = _sensiSummary(hist, _today());
     var h = '<div class="proof-card' + (ok ? ' proof-card--ok' : '') + '">';
     h += '<div class="proof-card__head">';
     h += '<span class="proof-card__title ct-inline-flex ct-items-center ct-gap-1">';
-    h += '<span aria-hidden="true" style="display:inline-block;width:1.1em;text-align:center;font-weight:700;color:' + (ok ? 'var(--ct-low)' : 'var(--ct-critical)') + '">' + (ok ? '✓' : '✗') + '</span>';
+    h += '<span aria-hidden="true" class="proof-card__icon ' + (ok ? 'ct-text-low' : 'ct-text-critical') + '">' + (ok ? '✓' : '✗') + '</span>';
     h += esc(t("user.sensibilisation")) + '</span>';
     h += '<span class="ct-compliance-tag ct-ml-auto ' + (ok ? 'ok' : 'ko') + '">' + esc(ok ? t("sensi.compliant") : t("sensi.noncompliant")) + '</span>';
     h += '</div>';
-    // Timeline: overdue first, then in-progress, then completed (by due/date).
-    var rows = camps.map(function (name) {
-        var e = hist[name] || {};
-        var completed = !!e.completed;
-        var overdue = !completed && !!e.due_date && String(e.due_date) < today;
-        return { name: name, e: e, completed: completed, overdue: overdue,
-            rank: overdue ? 0 : (completed ? 2 : 1) };
-    });
-    rows.sort(function (a, b) { return a.rank - b.rank || (a.name < b.name ? -1 : 1); });
-    h += '<div class="ct-mt-1 ct-text-meta ct-flex ct-body ct-gap-1">';
-    rows.forEach(function (r) {
-        var icon, color, detail;
-        if (r.completed) {
-            icon = '✓';
-            color = 'var(--ct-low)';
-            detail = t("sensi.completed_on") + ' ' + esc(String(r.e.completion_date || '?'));
-        }
-        else if (r.overdue) {
-            icon = '⚠';
-            color = 'var(--ct-critical)';
-            detail = t("sensi.overdue_since") + ' ' + esc(String(r.e.due_date || '?'));
-        }
-        else {
-            icon = '⧗';
-            color = 'var(--ct-ink-2)';
-            detail = t("sensi.due") + ' ' + esc(String(r.e.due_date || '?'));
-        }
-        h += '<div style="display:flex;gap:var(--ct-s1);align-items:baseline">';
-        h += '<span style="color:' + color + ';font-weight:700;width:1.1em;text-align:center">' + icon + '</span>';
-        h += '<span class="ct-flex-1"><b>' + esc(r.name) + '</b> — <span class="ct-muted">' + detail + '</span></span>';
+    [
+        { n: sum.onTime, icon: '✓', tone: 'ct-text-low', label: "sensi.on_time" },
+        { n: sum.late, icon: '⚠', tone: 'ct-text-high', label: "sensi.late" },
+        { n: sum.overdue, icon: '✗', tone: 'ct-text-critical', label: "sensi.overdue" }
+    ].forEach(function (r) {
+        h += '<div class="ct-flex ct-items-baseline ct-gap-1 ct-text-meta' + (r.n ? '' : ' ct-muted') + '">';
+        h += '<span aria-hidden="true" class="proof-card__icon' + (r.n ? ' ' + r.tone : '') + '">' + r.icon + '</span>';
+        h += '<span class="ct-flex-1">' + esc(t(r.label)) + '</span>';
+        h += '<b>' + r.n + '</b>';
         h += '</div>';
     });
-    h += '</div>';
     h += '<div class="ct-text-label ct-muted ct-mt-1">' + esc(t("sensi.connector_note")) + '</div>';
     h += '</div>';
     return h;
@@ -1159,7 +1158,7 @@ function _proofCard(id, label, _checked, dateVal, justif, fieldBool, fieldDate, 
     var h = '<div class="proof-card' + (ok ? ' proof-card--ok' : '') + '">';
     h += '<div class="proof-card__head">';
     h += '<span class="proof-card__title ct-inline-flex ct-items-center ct-gap-1">';
-    h += '<span aria-hidden="true" style="display:inline-block;width:1.1em;text-align:center;font-weight:700;color:' + (ok ? 'var(--ct-low)' : 'var(--ct-ink-2)') + '">' + (ok ? '✓' : '○') + '</span>';
+    h += '<span aria-hidden="true" class="proof-card__icon ' + (ok ? 'ct-text-low' : 'ct-ink-2') + '">' + (ok ? '✓' : '○') + '</span>';
     h += esc(label) + '</span>';
     h += '<input type="date" class="proof-card__date" value="' + esc(String(dateVal || "")) + '" data-change="saveUserField" data-args=\'["' + esc(fieldDate) + '"]\' data-pass-value>';
     h += '</div>';
