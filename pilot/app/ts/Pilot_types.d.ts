@@ -448,6 +448,8 @@ interface Window {
     _dirAccountRemove?: (i: any) => void;
     _dirEditPerson?: (idx: any) => void;
     _dirImportCsv?: () => void;
+    _dirCsvTemplate?: () => void;
+    _dirFilter?: (val: any) => void;
     _dirImportFromAccess?: () => void;
     _dirExportForAccess?: () => void;
     _changeRole?: (uid: string, role: string) => void;

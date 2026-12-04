@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import get_current_user, require_admin
+from src.auth import get_current_user, require_writer
 from src.database import get_db
 from src.directory_refs_common import Directory, is_ref
 from src.models import OrgFunction, OrgFunctionMember, Personnel, User
@@ -120,7 +120,7 @@ async def get_functions(user: Optional[User] = Depends(get_current_user), db: As
 
 @router.post("/api/functions", status_code=201)
 async def create_function(body: dict, user: Optional[User] = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     name = _name(body.get("nom"))
     await _unique_name(db, name)
     f = OrgFunction(nom=name, description=str(body.get("description") or "").strip())
@@ -134,7 +134,7 @@ async def create_function(body: dict, user: Optional[User] = Depends(get_current
 
 @router.patch("/api/functions/{function_id}")
 async def update_function(function_id: uuid.UUID, body: dict, user: Optional[User] = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     f = await db.get(OrgFunction, function_id)
     if not f:
         raise HTTPException(status_code=404, detail="Function not found")
@@ -156,7 +156,7 @@ async def update_function(function_id: uuid.UUID, body: dict, user: Optional[Use
 
 @router.delete("/api/functions/{function_id}", status_code=204)
 async def delete_function(function_id: uuid.UUID, user: Optional[User] = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    require_admin(user)
+    require_writer(user)
     f = await db.get(OrgFunction, function_id)
     if not f:
         raise HTTPException(status_code=404, detail="Function not found")

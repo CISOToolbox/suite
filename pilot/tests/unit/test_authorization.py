@@ -88,8 +88,8 @@ class TestVerifyServiceToken:
 
 # ── Source code analysis: admin-protected routes ──────────────────
 
-def _collect_admin_routes():
-    """Parse route files and find functions that call require_admin."""
+def _collect_gated_routes(gate: str = "require_admin"):
+    """Parse route files and find functions that call `gate`."""
     admin_routes = []
     for fname in os.listdir(ROUTES_DIR):
         if not fname.endswith(".py") or fname == "__init__.py":
@@ -100,7 +100,7 @@ def _collect_admin_routes():
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 src = ast.dump(node)
-                if "require_admin" in src:
+                if gate in src:
                     admin_routes.append((fname, node.name))
     return admin_routes
 
@@ -119,22 +119,49 @@ EXPECTED_ADMIN_ROUTES = {
     ("backups.py", "download_backup"),
     ("backups.py", "restore_backup"),
     ("backups.py", "delete_backup"),
-    ("directory.py", "create_personnel"),
-    ("directory.py", "update_personnel"),
-    ("directory.py", "delete_personnel"),
     ("directory.py", "import_csv"),
     ("modules.py", "health_check"),
 }
 
 
+# The directory and the functions are edited by every account that writes
+# (admin and user), as they were in Access; a viewer reads them. The CSV
+# import stays an administrator's.
+EXPECTED_WRITER_ROUTES = {
+    ("directory.py", "create_personnel"),
+    ("directory.py", "update_personnel"),
+    ("directory.py", "delete_personnel"),
+    ("functions.py", "create_function"),
+    ("functions.py", "update_function"),
+    ("functions.py", "delete_function"),
+}
+
+
+class TestWriterRoutes:
+    def test_people_and_functions_are_edited_by_any_writer(self):
+        actual = set(_collect_gated_routes("require_writer"))
+        missing = EXPECTED_WRITER_ROUTES - actual
+        assert not missing, f"Routes expected to require a writer but don't: {missing}"
+        assert not EXPECTED_WRITER_ROUTES & set(_collect_gated_routes()), "a directory edit still requires admin"
+
+    def test_a_user_writes_and_a_viewer_does_not(self):
+        from auth import require_writer
+        from fastapi import HTTPException
+        require_writer(None)                             # auth disabled = admin
+        require_writer(SimpleNamespace(role="user"))
+        with pytest.raises(HTTPException) as e:
+            require_writer(SimpleNamespace(role="viewer"))
+        assert e.value.status_code == 403
+
+
 class TestAdminRoutesCoverage:
     def test_all_expected_routes_are_admin_protected(self):
-        actual = set(_collect_admin_routes())
+        actual = set(_collect_gated_routes())
         missing = EXPECTED_ADMIN_ROUTES - actual
         assert not missing, f"Routes expected to require admin but don't: {missing}"
 
     def test_no_unexpected_admin_routes_removed(self):
-        actual = set(_collect_admin_routes())
+        actual = set(_collect_gated_routes())
         assert len(actual) >= len(EXPECTED_ADMIN_ROUTES), (
             f"Found only {len(actual)} admin routes, expected at least {len(EXPECTED_ADMIN_ROUTES)}"
         )

@@ -3,6 +3,12 @@
 Every release has its section here, written at release time from the
 changes since the previous one and published as the GitHub release notes.
 
+## 1.6.1 — 2026-12-03
+
+### Fixed
+
+- The function Pilot sends reaches the users it feeds, a removed one included; a row Pilot takes over keeps its typed function once
+
 ## 1.6.0 — 2026-12-02
 
 ### Added

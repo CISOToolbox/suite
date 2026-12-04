@@ -2110,25 +2110,69 @@ function _dirTabs(): string {
 }
 window._dirSetView = function(view: any) { _dirView = view === "functions" ? "functions" : "people"; _renderPanel(); };
 
+/** People and functions are edited by every account that writes (admin and
+ *  user); a viewer reads them. The server holds the same rule. */
+function _dirCanWrite(): boolean { var u = window._currentUser; return !u || u.role !== "viewer"; }
+function _dirIsAdmin(): boolean { var u = window._currentUser; return !u || u.role === "admin"; }
+
+// The People search: rows are shown or hidden in place, so the field keeps its
+// focus and caret while typing; the query survives a re-render, as typed.
+var _dirQueryTyped = "";
+var _dirQuery = "";
+function _dirFold(v: string): string { return String(v || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function _dirMatches(p: PilotPerson, q: string): boolean {
+    if (!q) return true;
+    var hay = [p.nom, p.prenom, p.email, _personFunctions(p), p.departement, p.site,
+               t("pilot.directory.status." + p.statut), p.type_contrat ? t("pilot.directory.contract." + p.type_contrat) : ""].join(" ");
+    return _dirFold(hay).indexOf(q) >= 0;
+}
+function _dirRowClass(names: string[]): string {
+    var cls = names.filter(Boolean).join(" ");
+    return cls ? ' class="' + cls + '"' : "";
+}
+window._dirFilter = function(val: any) {
+    _dirQueryTyped = String(val || "");
+    _dirQuery = _dirFold(_dirQueryTyped.trim());
+    var shown = 0;
+    document.querySelectorAll<HTMLElement>("tr[data-dir-row]").forEach(function(row) {
+        var p = _directory[parseInt(row.dataset.dirRow || "", 10)];
+        var ok = !!p && _dirMatches(p, _dirQuery);
+        row.classList.toggle("ct-hidden", !ok);
+        if (ok) shown++;
+    });
+    var none = document.getElementById("dir-no-match");
+    if (none) none.classList.toggle("ct-hidden", shown > 0);
+};
+
 function _doRenderDirectory(c: HTMLElement) {
     if (_dirView === "functions") { c.innerHTML = _dirTabs() + _functionsHtml(); return; }
     var h = _dirTabs() + '<div class="ct-row ct-row-between ct-mb-3">';
     h += '<h2>' + t("pilot.directory.title", { n: _directory.length }) + '</h2>';
     h += '<div class="ct-flex ct-gap-1">';
-    h += '<button class="ct-btn" data-variant="primary" data-click="_dirAddPerson">' + t("pilot.action.add") + '</button>';
-    h += '<button class="ct-btn" data-click="_dirImportCsv">' + t("pilot.directory.import_csv") + '</button>';
+    var canWrite = _dirCanWrite();
+    if (canWrite) h += '<button class="ct-btn" data-variant="primary" data-click="_dirAddPerson">' + t("pilot.action.add") + '</button>';
+    if (_dirIsAdmin()) {
+        h += '<button class="ct-btn" data-click="_dirImportCsv">' + t("pilot.directory.import_csv") + '</button>';
+        h += '<button class="ct-btn" data-click="_dirCsvTemplate" title="' + t("pilot.directory.csv_template_tooltip") + '">' + t("pilot.directory.csv_template") + '</button>';
+    }
     h += '<button class="ct-btn" data-click="_dirExportForAccess" title="' + t("pilot.directory.export_access_tooltip") + '">' + t("pilot.directory.export_access") + '</button>';
     h += '</div></div>';
 
     if (!_directory.length) { h += '<div class="ct-muted ct-p-5 ct-ta-c">' + t("pilot.directory.empty") + '</div>'; c.innerHTML = h; return; }
 
+    h += '<div class="ct-mb-3"><input type="search" id="dir-search" class="ct-input ct-maxw-300" autocomplete="off" placeholder="'
+       + esc(t("pilot.directory.search")) + '" value="' + esc(_dirQueryTyped) + '" data-input="_dirFilter" data-pass-value></div>';
+    var shown = 0;
     h += '<table class="ct-table"><thead><tr>';
     h += '<th>' + t("pilot.directory.col_lastname") + '</th><th>' + t("pilot.directory.col_firstname") + '</th><th>' + t("pilot.directory.col_email") + '</th><th>' + t("pilot.directory.col_function") + '</th><th>' + t("pilot.directory.col_department") + '</th><th>' + t("pilot.col.status") + '</th><th>' + t("pilot.directory.col_contract") + '</th><th>' + t("pilot.directory.col_site") + '</th>';
     h += '</tr></thead><tbody>';
     _directory.forEach(function(p, i) {
         var cls = p.statut === "inactif" ? ' style="opacity:0.5"' : '';
         var locked = p.sync_source === "access";
-        h += '<tr' + cls + ' class="ct-clickable" data-click="_dirEditPerson" data-args=\'' + _da(i) + '\'>';
+        var match = _dirMatches(p, _dirQuery);
+        if (match) shown++;
+        h += '<tr' + cls + ' data-dir-row="' + i + '"' + (canWrite ? ' data-click="_dirEditPerson" data-args=\'' + _da(i) + '\'' : '')
+           + _dirRowClass([canWrite ? "ct-clickable" : "", match ? "" : "ct-hidden"]) + '>';
         h += '<td class="ct-strong">' + esc(p.nom)
            + (locked ? ' <span class="ct-badge" data-tone="medium" title="' + t("pilot.directory.hr_managed_tooltip") + '">' + t("pilot.directory.hr_badge") + '</span>' : '')
            + '</td>';
@@ -2142,6 +2186,7 @@ function _doRenderDirectory(c: HTMLElement) {
         h += '</tr>';
     });
     h += '</tbody></table>';
+    h += '<div id="dir-no-match" class="ct-muted ct-p-5 ct-ta-c' + (shown ? ' ct-hidden' : '') + '">' + t("pilot.directory.no_match") + '</div>';
     c.innerHTML = h;
 }
 
@@ -2195,7 +2240,7 @@ function _dirFunctionsField(p: PilotPerson): string {
 
 function _functionsHtml(): string {
     var h = '<div class="ct-row ct-row-between ct-mb-3"><h2>' + esc(t("pilot.functions.title", { n: _functions.length })) + '</h2>'
-          + '<button class="ct-btn" data-variant="primary" data-click="_fnAdd">' + esc(t("pilot.action.add")) + '</button></div>'
+          + (_dirCanWrite() ? '<button class="ct-btn" data-variant="primary" data-click="_fnAdd">' + esc(t("pilot.action.add")) + '</button>' : '') + '</div>'
           + '<p class="ct-text-meta ct-muted ct-mb-3">' + esc(t("pilot.functions.intro")) + '</p>';
     if (!_functions.length) return h + '<div class="ct-muted ct-p-5 ct-ta-c">' + esc(t("pilot.functions.empty")) + '</div>';
     h += '<table class="ct-table"><thead><tr><th>' + esc(t("pilot.functions.col_name")) + '</th><th>' + esc(t("pilot.functions.col_holders"))
@@ -2203,7 +2248,7 @@ function _functionsHtml(): string {
     _functions.forEach(function(f, i) {
         var holders = f.members.map(function(id) { return _directory.find(function(p) { return p.id === id; }); });
         var active = holders.filter(_isActiveHolder);
-        h += '<tr class="ct-clickable" data-click="_fnEdit" data-args=\'' + _da(i) + '\' data-function="' + esc(f.nom) + '">'
+        h += '<tr' + (_dirCanWrite() ? ' class="ct-clickable" data-click="_fnEdit" data-args=\'' + _da(i) + '\'' : '') + ' data-function="' + esc(f.nom) + '">'
            + '<td class="ct-strong">' + esc(f.nom) + '</td><td>'
            + (active.length ? esc(active.map(function(p) { return _personName(p!); }).join(", "))
                             : '<span class="ct-badge" data-tone="high">' + esc(t("pilot.functions.no_holder")) + '</span>')
@@ -2373,7 +2418,8 @@ function _dirOpenPersonModal(idx: number | null) {
     body +=   _dirModalField("nom",       t("pilot.directory.field_lastname"),  p.nom, "text", locked);
     body +=   _dirModalField("prenom",    t("pilot.directory.field_firstname"), p.prenom, "text", locked);
     body += '</div><div class="ct-form-grid">';
-    body +=   _dirModalField("email",     t("pilot.directory.field_email"),     p.email, "email", locked);
+    // Every module sends a person's notices to this address: moving it is an administrator's.
+    body +=   _dirModalField("email",     t("pilot.directory.field_email"),     p.email, "email", locked || (!isNew && !_dirIsAdmin()));
     body +=   _dirModalField("departement", t("pilot.directory.col_department"), p.departement, "text", locked);
     body += '</div>';
     // The functions the person holds (FEAT-76): the organisation's functions,
@@ -2531,6 +2577,20 @@ window._dirImportCsv = function() {
             }).catch(function(e) { showStatus(e.message, true); });
     };
     el.click();
+};
+
+// A ready-to-fill file for the import: every column it reads, and example
+// lines — a person with no account, a person with two accounts (one line per
+// account), a person who left. Status and contract take the import's words.
+window._dirCsvTemplate = function() {
+    var lines = [
+        "nom;prenom;email;fonction;departement;statut;type_contrat;date_depart;telephone;site;manager_email;perimetre;compte;role_compte",
+        "Dubois;Claire;claire.dubois@medsecure.example;CISO;Security;actif;interne;;01 23 45 67 89;Lyon;;;;",
+        "Martin;Lucas;lucas.martin@medsecure.example;Developer;IT;actif;externe;;;Lyon;claire.dubois@medsecure.example;GitHub;lmartin;maintainer",
+        "Martin;Lucas;lucas.martin@medsecure.example;Developer;IT;actif;externe;;;Lyon;claire.dubois@medsecure.example;Active Directory;l.martin;",
+        "Petit;Julie;julie.petit@medsecure.example;SOC analyst;Security;inactif;stagiaire;2026-08-31;;Paris;claire.dubois@medsecure.example;;;"
+    ];
+    _downloadCSV("pilot-directory-template.csv", lines[0], lines.slice(1));
 };
 
 // Export the Pilot directory in a CSV format directly importable into an Access review.

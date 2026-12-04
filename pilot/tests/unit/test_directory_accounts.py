@@ -126,3 +126,31 @@ async def test_an_export_with_a_login_column_still_creates_its_people(db, pushed
     res = await d.import_csv(_csv("email;nom;login\nhr.export@medsecure.example;Export;jdoe\n"), user=None, db=db)
     assert (res["imported"], res["unreadable"]) == (1, 0)
     assert (await _person(db, "hr.export@medsecure.example")).comptes == []
+
+
+def _template_lines() -> list[str]:
+    """The lines of the CSV template the directory offers, read from the
+    frontend source so the test follows the file a user downloads."""
+    import json
+    import re
+    src = open(os.path.join(os.path.dirname(__file__), "..", "..", "app", "ts", "Pilot_app.ts"), encoding="utf-8").read()
+    body = src.split("window._dirCsvTemplate = function() {", 1)[1].split("];", 1)[0]
+    return [json.loads(s) for s in re.findall(r'"(?:[^"\\]|\\.)*"', body.split("[", 1)[1])]
+
+
+async def test_the_csv_template_imports_whole(db, pushed):
+    lines = _template_lines()
+    assert all(len(line.split(";")) == len(lines[0].split(";")) for line in lines)   # every line fills every column
+    res = await d.import_csv(UploadFile(io.BytesIO(("\ufeff" + "\r\n".join(lines) + "\n").encode()), filename="t.csv",
+                                        headers=Headers({"content-type": "text/csv"})), user=None, db=db)
+    assert res == {"imported": 3, "accounts": 2, "unreadable": 0}
+    lucas = await _person(db, "lucas.martin@medsecure.example")
+    assert (lucas.prenom, lucas.statut, lucas.type_contrat, lucas.manager_email) == ("Lucas", "actif", "externe",
+                                                                                     "claire.dubois@medsecure.example")
+    assert [(a["perimetre"], a["compte"], a["role"]) for a in lucas.comptes] == [("GitHub", "lmartin", "maintainer"),
+                                                                                ("Active Directory", "l.martin", "")]
+    julie = await _person(db, "julie.petit@medsecure.example")
+    assert (julie.statut, julie.type_contrat, julie.date_depart) == ("inactif", "stagiaire", "2026-08-31")
+    claire = await _person(db, "claire.dubois@medsecure.example")
+    assert (claire.nom, claire.fonction, claire.departement, claire.site, claire.telephone, claire.comptes) == (
+        "Dubois", "CISO", "Security", "Lyon", "01 23 45 67 89", [])
