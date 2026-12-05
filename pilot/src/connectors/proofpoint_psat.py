@@ -168,10 +168,14 @@ async def _get_page(client: httpx.AsyncClient, url: str, params: dict) -> httpx.
     return resp
 
 
-async def _fetch_all(endpoint: str, cfg: dict, params: Optional[dict] = None) -> list[dict]:
+async def _fetch_all(endpoint: str, cfg: dict, params: Optional[dict] = None,
+                     status: Optional[dict] = None) -> list[dict]:
     """Fetch every page of a JSON:API list endpoint. Returns the flattened
     ``data[]`` records (each ``{type, id, attributes:{...}}``). Rate-limit
-    aware — see ``_get_page``."""
+    aware — see ``_get_page``. Follows ``links.next`` when the API sends it,
+    so a server-side page size below ours does not end the list early. Sets
+    ``status["truncated"]`` when the result may be incomplete: page cap
+    reached, or a page without a ``data`` list."""
     url = _base_url(cfg["region"]) + endpoint
     out: list[dict] = []
     base_params = dict(params or {})
@@ -185,10 +189,25 @@ async def _fetch_all(endpoint: str, cfg: dict, params: Optional[dict] = None) ->
             resp = await _get_page(client, url, p)
             resp.raise_for_status()
             body = resp.json()
-            data = body.get("data", []) if isinstance(body, dict) else []
-            out.extend(data)
-            if len(data) < _PAGE_SIZE:
+            data = body.get("data") if isinstance(body, dict) else None
+            if not isinstance(data, list):
+                logger.warning("PSAT: page %d of %s has no data list, result incomplete", page, endpoint)
+                if status is not None:
+                    status["truncated"] = True
                 break
+            out.extend(data)
+            # JSON:API pagination links, when present, say whether a next page
+            # exists; otherwise a short page ends the list.
+            links = body.get("links")
+            if isinstance(links, dict) and "next" in links:
+                if not links.get("next"):
+                    break
+            elif len(data) < _PAGE_SIZE:
+                break
+        else:
+            logger.warning("PSAT: %s stopped at %d pages, result incomplete", endpoint, _MAX_PAGES)
+            if status is not None:
+                status["truncated"] = True
     return out
 
 
@@ -497,7 +516,10 @@ def _build_access_payload(users: dict[str, dict], cfg: dict, today: str) -> list
     return out
 
 
-async def _push_access(db: AsyncSession, payload: list[dict]) -> dict:
+async def _push_access(db: AsyncSession, payload: list[dict], complete: bool) -> dict:
+    """``complete`` tells Access the payload lists every user of the
+    connector, so that a user missing from it is no longer tracked; an
+    incomplete fetch must never say so."""
     base = await _access_base(db)
     if not base or not SERVICE_TOKEN:
         return {"pushed": 0, "error": "access module or service token unavailable"}
@@ -506,7 +528,7 @@ async def _push_access(db: AsyncSession, payload: list[dict]) -> dict:
             resp = await client.post(
                 base + "/api/internal/awareness-sync",
                 headers={"X-Service-Token": SERVICE_TOKEN},
-                json={"users": payload},
+                json={"users": payload, "complete": complete},
             )
             resp.raise_for_status()
             return resp.json()
@@ -934,6 +956,7 @@ async def run_sync(db: AsyncSession) -> dict[str, Any]:
     demo = not cfg["api_key"]
     today = datetime.now(timezone.utc).date().isoformat()
     meta: dict[str, dict] = {}
+    fetch_status: dict = {}
 
     if demo:
         if not await _demo_enabled(db):
@@ -945,7 +968,7 @@ async def run_sync(db: AsyncSession) -> dict[str, Any]:
         excluded: dict[str, dict] = {}
     else:
         try:
-            records = await _fetch_all("/training", cfg)
+            records = await _fetch_all("/training", cfg, status=fetch_status)
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             if code == 429:
@@ -974,7 +997,8 @@ async def run_sync(db: AsyncSession) -> dict[str, Any]:
 
     # (1) Access proof feed — domain + mandatory filtered.
     payload = _build_access_payload(users, cfg, today)
-    access_result = await _push_access(db, payload) if payload else {"pushed": 0}
+    access_result = (await _push_access(db, payload, complete=not fetch_status.get("truncated"))
+                     if payload else {"pushed": 0})
 
     # (2) Reporting — tenant-wide, per campaign + daily trend point.
     reporting = _build_reporting(users, effective, mandatory, today)

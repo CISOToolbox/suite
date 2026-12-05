@@ -39,7 +39,7 @@ type AccessSiUser = {
     sensibilisation_justification?: string;
     sensibilisation_history?: Record<string, {
         completed?: boolean; due_date?: string; completion_date?: string;
-        statut?: string; first_seen?: string; last_seen?: string;
+        statut?: string; first_seen?: string; last_seen?: string; tracked?: boolean;
     }>;
     background_check?: boolean;
     background_check_date?: string;

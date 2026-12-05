@@ -192,9 +192,11 @@ function _compTag(ok?: boolean): string { return '<span class="ct-compliance-tag
 // Awareness summary of a user's cumulative PSAT history: campaigns completed on
 // time (by their due date, or with no due date to miss), completed late, and
 // overdue (not completed, due date passed). Campaigns still in progress are
-// not counted. Dates compare on their YYYY-MM-DD prefix.
-function _sensiSummary(hist: Record<string, any>, today: string): { onTime: number; late: number; overdue: number } {
-    var res = { onTime: 0, late: 0, overdue: 0 };
+// not counted. A campaign not completed that PSAT no longer sends
+// (tracked === false) counts as untracked, never as overdue: the compliance
+// badge ignores it too. Dates compare on their YYYY-MM-DD prefix.
+function _sensiSummary(hist: Record<string, any>, today: string): { onTime: number; late: number; overdue: number; untracked: number } {
+    var res = { onTime: 0, late: 0, overdue: 0, untracked: 0 };
     Object.keys(hist || {}).forEach(function(name) {
         var e = hist[name] || {};
         var due = String(e.due_date || "").slice(0, 10);
@@ -202,6 +204,8 @@ function _sensiSummary(hist: Record<string, any>, today: string): { onTime: numb
         if (e.completed) {
             if (due && done && done > due) res.late++;
             else res.onTime++;
+        } else if (e.tracked === false) {
+            res.untracked++;
         } else if (due && due < today) {
             res.overdue++;
         }
@@ -231,8 +235,9 @@ function _sensibilisationCard(u: any): string {
     [
         { n: sum.onTime, icon: '✓', tone: 'ct-text-low', label: "sensi.on_time" },
         { n: sum.late, icon: '⚠', tone: 'ct-text-high', label: "sensi.late" },
-        { n: sum.overdue, icon: '✗', tone: 'ct-text-critical', label: "sensi.overdue" }
-    ].forEach(function(r) {
+        { n: sum.overdue, icon: '✗', tone: 'ct-text-critical', label: "sensi.overdue" },
+        { n: sum.untracked, icon: '–', tone: 'ct-ink-2', label: "sensi.untracked", hideAtZero: true }
+    ].filter(function(r) { return r.n > 0 || !r.hideAtZero; }).forEach(function(r) {
         h += '<div class="ct-flex ct-items-baseline ct-gap-1 ct-text-meta' + (r.n ? '' : ' ct-muted') + '">';
         h += '<span aria-hidden="true" class="proof-card__icon' + (r.n ? ' ' + r.tone : '') + '">' + r.icon + '</span>';
         h += '<span class="ct-flex-1">' + esc(t(r.label)) + '</span>';

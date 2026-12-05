@@ -119,7 +119,8 @@ class SiUser(Base):
     # Cumulative per-training awareness history fed by the Proofpoint PSAT
     # connector (never pruned). Keyed by campaign name:
     #   { campaign: {completed, due_date, completion_date, statut,
-    #                first_seen, last_seen} }
+    #                first_seen, last_seen, tracked} }
+    # `tracked` is false once the sync no longer sends the campaign.
     # The `sensibilisation` bool above is a DERIVED compliance state computed
     # from the latest sync snapshot (see routes/internal.py awareness_sync).
     sensibilisation_history = Column(
