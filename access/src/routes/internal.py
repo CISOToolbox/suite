@@ -915,13 +915,17 @@ async def personnel_sync(request: Request, db: AsyncSession = Depends(get_db)):
     return {"ok": True, "action": action, "projects_touched": len(touched_projects)}
 
 
-def _apply_awareness_trainings(su, trainings: list[dict], today: str) -> None:
+def _apply_awareness_trainings(su, trainings: list[dict], today: str,
+                               complete_snapshot: bool = True) -> None:
     """Merge a PSAT training snapshot into the user's cumulative awareness
     history and recompute the derived ``sensibilisation`` compliance state.
 
     ``sensibilisation_history`` is cumulative — every campaign ever seen is
-    kept, upserted by name (never pruned). Compliance is driven by lateness
-    only:
+    kept, upserted by name (never pruned). Each entry carries ``tracked``:
+    true when the campaign is in this snapshot, false once PSAT stops sending
+    it (only for a ``complete_snapshot``: the legacy single-proof payload does
+    not list the user's campaigns). Compliance is driven by lateness in the
+    snapshot only:
 
       * non-compliant  ⟺  at least one training is OVERDUE (not completed AND
                           past its due date)
@@ -933,11 +937,15 @@ def _apply_awareness_trainings(su, trainings: list[dict], today: str) -> None:
     late on anything; she flips to non-compliant the moment an in-progress
     training passes its due date, and back to compliant once she completes it.
     """
-    hist = dict(su.sensibilisation_history or {})
+    raw = su.sensibilisation_history
+    # An imported history may be malformed: keep only well-formed entries.
+    hist = {k: v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
+    seen: set[str] = set()
     for t in trainings:
         camp = (t.get("campaign") or "").strip()
         if not camp:
             continue
+        seen.add(camp)
         completed = bool(t.get("completed"))
         h = dict(hist.get(camp) or {})
         h.update({
@@ -946,9 +954,16 @@ def _apply_awareness_trainings(su, trainings: list[dict], today: str) -> None:
             "completion_date": str(t.get("completion_date") or "")[:20],
             "statut": "completed" if completed else "in_progress",
             "last_seen": today,
+            "tracked": True,
         })
         h.setdefault("first_seen", today)
         hist[camp] = h
+    # A campaign absent from this snapshot is no longer tracked by PSAT: it
+    # stays in the history but no longer counts as overdue, like the badge.
+    if complete_snapshot:
+        for camp in list(hist):
+            if camp not in seen:
+                hist[camp] = {**hist[camp], "tracked": False}
     su.sensibilisation_history = hist
 
     incomplete = [t for t in trainings if not bool(t.get("completed"))]
@@ -960,13 +975,38 @@ def _apply_awareness_trainings(su, trainings: list[dict], today: str) -> None:
     su.sensibilisation_date = (max(done_dates) if done_dates
                                else (su.sensibilisation_date or today))
     n_done = sum(1 for t in trainings if bool(t.get("completed")))
-    summary = f"PSAT: {n_done}/{len(trainings)} training(s) completed"
+    summary = (f"PSAT: {n_done}/{len(trainings)} training(s) completed" if trainings
+               else "PSAT: no training tracked any more")
     if incomplete:
         summary += f" — {len(incomplete)} in progress"
         if overdue:
             summary += " (overdue)"
     su.sensibilisation_justification = summary
     su.sync_source = "connector"
+
+
+def _untrack_absent_users(rows, present: set[str], today: str) -> list:
+    """Users with a PSAT history whom the sync no longer sends (no tracked
+    campaign left, excluded or inactive in PSAT, out of the connector's
+    domains, email changed) get an empty snapshot: every campaign becomes
+    untracked and the compliance is recomputed from it, so the badge and the
+    card's counters cannot stay apart. This happens once: a user whose
+    campaigns are all untracked already is left alone, so a later manual
+    decision stands. The row's ``sync_source`` is kept, since the connector
+    no longer feeds it. Returns the users changed."""
+    changed = []
+    for su in rows:
+        hist = su.sensibilisation_history
+        if not isinstance(hist, dict) or not hist or (su.email or "").strip().lower() in present:
+            continue
+        entries = [e for e in hist.values() if isinstance(e, dict)]
+        if all(e.get("tracked") is False for e in entries):
+            continue
+        source = su.sync_source
+        _apply_awareness_trainings(su, [], today)
+        su.sync_source = source
+        changed.append(su)
+    return changed
 
 
 @router.post("/internal/awareness-sync")
@@ -980,7 +1020,12 @@ async def awareness_sync(request: Request, db: AsyncSession = Depends(get_db)):
                                         "completed": bool,
                                         "due_date": "YYYY-MM-DD",
                                         "completion_date": "YYYY-MM-DD",
-                                        "overdue": bool } ] } ] }
+                                        "overdue": bool } ] } ],
+          "complete": bool }
+
+    ``complete`` is true when the payload lists every user of the connector
+    (Pilot's fetch was not truncated): only then is a user with a PSAT
+    history who is absent from it untracked (``_untrack_absent_users``).
 
     Legacy body ({email, completed, completion_date, justification}) from older
     Pilot builds is still accepted — mapped to a single-training snapshot so a
@@ -1002,20 +1047,25 @@ async def awareness_sync(request: Request, db: AsyncSession = Depends(get_db)):
 
     matched = 0
     unmatched_emails: list[str] = []
+    present: set[str] = set()
+    legacy = False
     for entry in users:
         if not isinstance(entry, dict):
             continue
         email = (entry.get("email") or "").strip().lower()
         if not email or not _EMAIL_RE.match(email):
             continue
+        present.add(email)
+        trainings = entry.get("trainings")
+        complete = isinstance(trainings, list)
+        legacy = legacy or not complete
         rows = (await db.execute(
             select(SiUser).where(func.lower(SiUser.email) == email)
         )).scalars().all()
         if not rows:
             unmatched_emails.append(email)
             continue
-        trainings = entry.get("trainings")
-        if not isinstance(trainings, list):
+        if not complete:
             # Legacy single-proof payload → wrap as one completed training.
             trainings = [{
                 "campaign": "Sensibilisation",
@@ -1025,13 +1075,27 @@ async def awareness_sync(request: Request, db: AsyncSession = Depends(get_db)):
                 "overdue": False,
             }]
         for su in rows:
-            _apply_awareness_trainings(su, trainings, today)
+            _apply_awareness_trainings(su, trainings, today, complete_snapshot=complete)
             enforce_proof_evidence(su)
             matched += 1
 
+    # A payload Pilot declares complete lists every user of the connector:
+    # whoever has a PSAT history and is absent from it is no longer tracked.
+    # An incomplete (truncated fetch), legacy or empty payload says nothing
+    # about absent users.
+    untracked = []
+    if body.get("complete") is True and present and not legacy:
+        # sync_source is rewritten by the referential sync: the PSAT history
+        # itself tells which users the connector has fed.
+        candidates = (await db.execute(select(SiUser))).scalars().all()
+        untracked = _untrack_absent_users(candidates, present, today)
+        for su in untracked:
+            enforce_proof_evidence(su)
+
     from src.audit import log_write
     await log_write(db, None, request, "awareness.sync", actor="pilot",
-                    entity_type="si_user", details={"matched": matched})
+                    entity_type="si_user",
+                    details={"matched": matched, "untracked": len(untracked)})
     await db.commit()
     return {
         "ok": True,

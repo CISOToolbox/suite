@@ -109,6 +109,7 @@ _registerTranslations("en", {
     "sensi.on_time": "Completed on time",
     "sensi.late": "Completed late",
     "sensi.overdue": "Not completed (overdue)",
+    "sensi.untracked": "Not completed, no longer tracked",
     "sensi.connector_note": "History fed automatically by Proofpoint (PSAT) — read-only",
     "user.nda": "NDA signed",
     "user.nda_date": "NDA date",

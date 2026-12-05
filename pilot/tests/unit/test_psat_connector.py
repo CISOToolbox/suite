@@ -10,6 +10,8 @@ No DB / no HTTP — exercises the parsing + filtering invariants:
 """
 from __future__ import annotations
 
+import pytest
+
 from src.connectors.proofpoint_psat import (
     _attr,
     _build_access_payload,
@@ -254,3 +256,98 @@ async def test_purge_connector_data_clears_the_dashboard_footprint(db):
     keys = {s.key for s in (await db.execute(select(AppSettings))).scalars()}
     assert DETAIL_KEY not in keys
     assert "demo_mode" in keys
+
+
+class _Page:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._body
+
+
+async def _fetch_with(monkeypatch, bodies, max_pages=3):
+    from src.connectors import proofpoint_psat as psat
+
+    pages = iter(bodies)
+
+    async def _fake_page(client, url, params):
+        return _Page(next(pages))
+
+    monkeypatch.setattr(psat, "_get_page", _fake_page)
+    monkeypatch.setattr(psat, "_INTERPAGE_DELAY", 0)
+    monkeypatch.setattr(psat, "_MAX_PAGES", max_pages)
+    monkeypatch.setattr(psat, "_PAGE_SIZE", 2)
+    status: dict = {}
+    rows = await psat._fetch_all("/training", {"region": "us", "api_key": "k"}, status=status)
+    return rows, status
+
+
+async def test_fetch_all_complete_when_the_last_page_is_short(monkeypatch):
+    rows, status = await _fetch_with(monkeypatch, [{"data": [1, 2]}, {"data": [3]}])
+    assert rows == [1, 2, 3]
+    assert status == {}
+
+
+async def test_fetch_all_flags_a_result_cut_at_the_page_cap(monkeypatch):
+    rows, status = await _fetch_with(monkeypatch, [{"data": [1, 2]}] * 3)
+    assert len(rows) == 6
+    assert status == {"truncated": True}
+
+
+async def test_fetch_all_flags_a_page_without_data(monkeypatch):
+    rows, status = await _fetch_with(monkeypatch, [{"data": [1, 2]}, {"errors": []}])
+    assert rows == [1, 2]
+    assert status == {"truncated": True}
+
+
+async def test_fetch_all_follows_next_links_past_a_short_page(monkeypatch):
+    rows, status = await _fetch_with(monkeypatch, [
+        {"data": [1], "links": {"next": "page-2"}},
+        {"data": [2], "links": {"next": None}},
+    ])
+    assert rows == [1, 2]
+    assert status == {}
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_run_sync_tells_access_whether_the_payload_is_complete(monkeypatch, truncated):
+    from src.connectors import proofpoint_psat as psat
+
+    async def _cfg(db):
+        return {"api_key": "k", "region": "us", "mandatory_campaigns": [],
+                "campaign_filter": "", "tracked_campaigns": ["Phishing"]}
+
+    async def _fetch(endpoint, cfg, params=None, status=None):
+        if truncated:
+            status["truncated"] = True
+        return []
+
+    sent = {}
+
+    async def _push(db, payload, complete):
+        sent["complete"] = complete
+        return {"matched": len(payload)}
+
+    async def _none(*a, **k):
+        return 0
+
+    monkeypatch.setattr(psat, "get_config", _cfg)
+    monkeypatch.setattr(psat, "_fetch_all", _fetch)
+    monkeypatch.setattr(psat, "_live_campaigns", lambda cfg, meta, today: (["Phishing"], ""))
+    monkeypatch.setattr(psat, "_parse_training", lambda records, effective, excluded: {})
+    monkeypatch.setattr(psat, "_build_access_payload",
+                        lambda users, cfg, today: [{"email": "a@medsecure.example", "trainings": []}])
+    monkeypatch.setattr(psat, "_push_access", _push)
+    monkeypatch.setattr(psat, "_build_reporting", lambda *a: {
+        "overall_completion_pct": 0, "overdue_total": 0, "campaigns": []})
+    monkeypatch.setattr(psat, "_build_assignments", lambda *a: [])
+    for name in ("_store_detail", "_store_assignments", "_sync_kpis", "_sync_measures"):
+        monkeypatch.setattr(psat, name, _none)
+
+    out = await psat.run_sync(None)
+    assert out["ok"] is True
+    assert sent == {"complete": not truncated}
