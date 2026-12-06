@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
 import uuid
 from datetime import date, datetime, timezone
 
@@ -280,11 +281,31 @@ def _departure(statut: str, value: object) -> str | None:
     return text
 
 
+_DAY_FIRST = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})")
+
+
+def _csv_date(value: object) -> str:
+    """A date as a file may carry it, in YYYY-MM-DD. A spreadsheet saved in a
+    European locale rewrites 2026-10-31 as 31/10/2026: day first, with `/`,
+    `-` or `.`, is read too, so a date whose day and month are both 12 or
+    less is always read day first: 02/03/2026 is the 2nd of March. Month
+    first is never guessed. Anything else is returned as it came, for
+    `_departure` to refuse."""
+    text = str(value or "").strip()
+    m = _DAY_FIRST.fullmatch(text)
+    if m:
+        try:
+            return date(int(m[3]), int(m[2]), int(m[1])).isoformat()
+        except ValueError:
+            pass
+    return text
+
+
 def _csv_departure(statut: str, value: object) -> str | None:
     """The import keeps going past a line it cannot read: a date that is not
     one is left out, not a reason to refuse the file."""
     try:
-        return _departure(statut, value)
+        return _departure(statut, _csv_date(value))
     except HTTPException:
         return None
 
@@ -550,8 +571,21 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
 
     people = {p.email.lower(): p for p in (await db.execute(select(Personnel))).scalars().all() if p.email}
     owners = await _account_owners(db)
-    imported = unreadable = accounts = 0
+    imported = unreadable = accounts = dated = 0
     touched: dict[str, Personnel] = {}
+    ignored_dates: list[dict] = []
+    created: set[str] = set()
+    reported: set[str] = set()
+
+    def _read_departure(email: str, statut: str, value: object, line: int) -> str | None:
+        """The departure of a person who left, as the line gives it. One it
+        cannot read is left out and named once per person, with the line it
+        was on (the header is line 1; a quoted field spanning lines counts each)."""
+        departure = _csv_departure(statut, value)
+        if departure is None and (statut or "").lower() == "inactif" and value and email not in reported:
+            reported.add(email)
+            ignored_dates.append({"line": line, "value": str(value)[:20]})
+        return departure
 
     for row in reader:
         mapped = {}
@@ -588,12 +622,13 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
             except HTTPException:
                 unreadable += 1                         # a status it cannot read: the line is left out, and counted
                 continue
+            departure = _read_departure(email, statut, mapped.get("date_depart"), reader.line_num)
             p = Personnel(
                 nom=mapped.get("nom", ""), prenom=mapped.get("prenom", ""),
                 email=email, fonction=mapped.get("fonction", ""),
                 departement=mapped.get("departement", ""),
                 statut=statut, type_contrat=type_contrat,
-                date_depart=_csv_departure(statut, mapped.get("date_depart")),
+                date_depart=departure,
                 telephone=mapped.get("telephone", ""),
                 site=mapped.get("site", ""),
                 manager_email=manager_email, comptes=[],
@@ -603,8 +638,20 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
             await _sync_to_users(db, email, name)
             people[email] = p
             touched[email] = p
+            created.add(email)                          # its next lines (one per account) leave it as made
             imported += 1
-        # A person already there keeps what they hold: only an account is added.
+        elif (email not in created and (p.statut or "").lower() == "inactif" and not p.date_depart
+              and (p.sync_source or "") != "access"):
+            # A person already there keeps what they hold, but a departure they
+            # lack is filled in: correcting a date the import could not read
+            # and importing the file again then dates them.
+            departure = _read_departure(email, p.statut, mapped.get("date_depart"), reader.line_num)
+            if departure:
+                p.date_depart = departure
+                p.updated_at = datetime.now(timezone.utc)
+                touched[email] = p
+                dated += 1
+        # Otherwise only an account is added.
         held = list(p.comptes or [])
         if account and all(_account_key(a) != _account_key(account) for a in held if isinstance(a, dict) and a.get("perimetre")):
             if len(held) >= MAX_ACCOUNTS:
@@ -619,7 +666,7 @@ async def import_csv(file: UploadFile, user: User = Depends(get_current_user), d
     for p in touched.values():
         await db.refresh(p)
     await _push_personnel_to_modules(db, [{"action": "upsert", "personnel": d} for d in await _module_dicts(db, list(touched.values()))])
-    return {"imported": imported, "accounts": accounts, "unreadable": unreadable}
+    return {"imported": imported, "accounts": accounts, "dated": dated, "unreadable": unreadable, "ignored_dates": ignored_dates}
 
 
 # ── Internal endpoint for modules (service token) ──────────────

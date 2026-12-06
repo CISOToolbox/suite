@@ -114,7 +114,7 @@ async def test_the_csv_import_adds_accounts_to_a_person_already_there_and_broadc
         "new@medsecure.example;New;GitHub;newbie;\n"
         "new@medsecure.example;;GitHub;a-durand;\n"           # Alice's: left out
         "bad@medsecure.example;Bad;Git, Hub;x;\n"), user=None, db=db)
-    assert res == {"imported": 1, "accounts": 3, "unreadable": 2}
+    assert res == {"imported": 1, "accounts": 3, "dated": 0, "unreadable": 2, "ignored_dates": []}
     alice = await _person(db, "a.durand@medsecure.example")
     assert (alice.nom, alice.comptes) == ("Durand", [GH, {"perimetre": "ERP", "compte": "adurand", "role": "viewer"}])
     assert [a["compte"] for a in (await _person(db, "new@medsecure.example")).comptes] == ["newbie"]
@@ -143,7 +143,7 @@ async def test_the_csv_template_imports_whole(db, pushed):
     assert all(len(line.split(";")) == len(lines[0].split(";")) for line in lines)   # every line fills every column
     res = await d.import_csv(UploadFile(io.BytesIO(("\ufeff" + "\r\n".join(lines) + "\n").encode()), filename="t.csv",
                                         headers=Headers({"content-type": "text/csv"})), user=None, db=db)
-    assert res == {"imported": 3, "accounts": 2, "unreadable": 0}
+    assert res == {"imported": 3, "accounts": 2, "dated": 0, "unreadable": 0, "ignored_dates": []}
     lucas = await _person(db, "lucas.martin@medsecure.example")
     assert (lucas.prenom, lucas.statut, lucas.type_contrat, lucas.manager_email) == ("Lucas", "actif", "externe",
                                                                                      "claire.dubois@medsecure.example")
@@ -154,3 +154,63 @@ async def test_the_csv_template_imports_whole(db, pushed):
     claire = await _person(db, "claire.dubois@medsecure.example")
     assert (claire.nom, claire.fonction, claire.departement, claire.site, claire.telephone, claire.comptes) == (
         "Dubois", "CISO", "Security", "Lyon", "01 23 45 67 89", [])
+
+
+async def test_the_csv_import_reads_a_departure_a_spreadsheet_rewrote_and_names_the_ones_it_cannot(db, pushed):
+    res = await d.import_csv(_csv(
+        "email;nom;statut;date_depart\n"
+        "fr@medsecure.example;Fr;inactif;31/10/2026\n"         # saved by a spreadsheet in a European locale
+        "dot@medsecure.example;Dot;inactif;1.9.2026\n"
+        "iso@medsecure.example;Iso;inactif;2026-08-31\n"
+        "us@medsecure.example;Us;inactif;10/31/2026\n"         # month first: never guessed
+        "on@medsecure.example;On;actif;31/10/2026\n"), user=None, db=db)   # only a person who left is dated
+    assert (res["imported"], res["unreadable"]) == (5, 0)
+    assert res["ignored_dates"] == [{"line": 5, "value": "10/31/2026"}]
+    dates = {e: (await _person(db, e)).date_depart for e in
+             ("fr@medsecure.example", "dot@medsecure.example", "iso@medsecure.example", "us@medsecure.example", "on@medsecure.example")}
+    assert dates == {"fr@medsecure.example": "2026-10-31", "dot@medsecure.example": "2026-09-01",
+                     "iso@medsecure.example": "2026-08-31", "us@medsecure.example": None, "on@medsecure.example": None}
+
+
+async def test_importing_a_corrected_file_again_dates_a_person_who_left_without_a_date(db, pushed):
+    first = await d.import_csv(_csv("email;nom;statut;date_depart\ngone@medsecure.example;Gone;inactif;10/31/2026\n"),
+                               user=None, db=db)
+    assert (first["imported"], first["dated"], first["ignored_dates"]) == (1, 0, [{"line": 2, "value": "10/31/2026"}])
+    again = await d.import_csv(_csv("email;nom;statut;date_depart\ngone@medsecure.example;Gone;inactif;2026-10-31\n"),
+                               user=None, db=db)
+    assert (again["imported"], again["dated"], again["ignored_dates"]) == (0, 1, [])
+    assert (await _person(db, "gone@medsecure.example")).date_depart == "2026-10-31"
+    assert [x["personnel"]["email"] for x in pushed[-1][0]] == ["gone@medsecure.example"]
+    # A date it holds is kept, an active person is not dated, and a line it cannot read is named.
+    third = await d.import_csv(_csv("email;nom;statut;date_depart\n"
+                                    "gone@medsecure.example;Gone;inactif;2026-12-01\n"
+                                    "a.durand@medsecure.example;Durand;inactif;2026-12-01\n"), user=None, db=db)
+    assert (third["dated"], third["ignored_dates"]) == (0, [])
+    assert (await _person(db, "gone@medsecure.example")).date_depart == "2026-10-31"
+    assert (await _person(db, "a.durand@medsecure.example")).date_depart is None
+
+
+async def test_the_lines_of_a_new_person_report_an_unreadable_date_once(db, pushed):
+    res = await d.import_csv(_csv("email;nom;statut;date_depart;perimetre;compte\n"
+                                  "two@medsecure.example;Two;inactif;10/31/2026;GitHub;two\n"
+                                  "two@medsecure.example;Two;inactif;10/31/2026;ERP;two\n"), user=None, db=db)
+    assert (res["imported"], res["accounts"], res["ignored_dates"]) == (1, 2, [{"line": 2, "value": "10/31/2026"}])
+
+
+async def test_a_person_fed_by_access_is_never_dated_by_the_import(db, pushed):
+    hr = await _person(db, "hr@medsecure.example")
+    hr.statut = "inactif"
+    await db.commit()
+    res = await d.import_csv(_csv("email;statut;date_depart\nhr@medsecure.example;inactif;2026-10-31\n"), user=None, db=db)
+    assert res["dated"] == 0
+    assert (await _person(db, "hr@medsecure.example")).date_depart is None
+
+
+async def test_a_person_already_there_has_an_unreadable_date_reported_once(db, pushed):
+    alice = await _person(db, "a.durand@medsecure.example")
+    alice.statut = "inactif"
+    await db.commit()
+    res = await d.import_csv(_csv("email;statut;date_depart;perimetre;compte\n"
+                                  "a.durand@medsecure.example;inactif;10/31/2026;ERP;adurand\n"
+                                  "a.durand@medsecure.example;inactif;10/31/2026;CRM;adurand\n"), user=None, db=db)
+    assert (res["dated"], res["accounts"], res["ignored_dates"]) == (0, 2, [{"line": 2, "value": "10/31/2026"}])

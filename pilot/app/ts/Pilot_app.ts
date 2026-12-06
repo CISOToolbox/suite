@@ -2559,6 +2559,14 @@ window._dirEditPerson = function(idx: any) { _dirOpenPersonModal(parseInt(idx));
 // _dirDeletePerson + _editPerson state removed — deletion is now
 // handled inline by the person modal's Supprimer button (ct_modal.confirm).
 
+// The people kept without the departure date their line gave: the first
+// few lines named with what they read, so the file can be corrected.
+function _dirIgnoredDates(ignored: any[]): string {
+    if (!ignored.length) return "";
+    var lines = ignored.slice(0, 5).map(function(d: any) { return t("pilot.directory.import_date_line", { line: d.line, value: d.value }); }).join(", ");
+    return " — " + t("pilot.directory.import_ignored_dates", { n: ignored.length, lines: lines + (ignored.length > 5 ? ", …" : "") });
+}
+
 window._dirImportCsv = function() {
     var el = document.getElementById("csv-import-input") as HTMLInputElement | null;
     if (!el) return;
@@ -2572,7 +2580,10 @@ window._dirImportCsv = function() {
             .then(function(result) {
                 showStatus(t("pilot.directory.imported_n", { n: result.imported })
                     + (result.accounts ? " — " + t("pilot.directory.import_accounts", { n: result.accounts }) : "")
-                    + (result.unreadable ? " — " + t("pilot.directory.import_unreadable", { n: result.unreadable }) : ""));
+                    + (result.dated ? " — " + t("pilot.directory.import_dated", { n: result.dated }) : "")
+                    + (result.unreadable ? " — " + t("pilot.directory.import_unreadable", { n: result.unreadable }) : "")
+                    + _dirIgnoredDates(result.ignored_dates || []),
+                    !!(result.ignored_dates && result.ignored_dates.length));   // stays long enough to note the lines
                 _renderPanel();
             }).catch(function(e) { showStatus(e.message, true); });
     };

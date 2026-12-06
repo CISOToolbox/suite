@@ -78,7 +78,17 @@ async def test_the_people_who_left_are_given_only_to_a_module_that_asks(monkeypa
 
 def test_an_import_keeps_a_person_whose_departure_it_cannot_read():
     assert d._csv_departure("Inactif", "2026-10-31") == "2026-10-31"       # any case
-    assert d._csv_departure("inactif", "31/10/2026") is None
+    assert d._csv_departure("inactif", "31/10/2026") == "2026-10-31"       # day first, as a spreadsheet writes it
+    assert d._csv_departure("inactif", "31-10-2026") == "2026-10-31"
+    assert d._csv_departure("inactif", "10/31/2026") is None               # month first is never guessed
+    assert d._csv_departure("inactif", "31/02/2026") is None
+    assert d._csv_departure("inactif", "46000") is None
+    assert d._csv_departure("actif", "31/10/2026") is None
+
+
+def test_the_api_still_takes_only_an_iso_departure():
+    with pytest.raises(HTTPException):
+        d._departure("inactif", "31/10/2026")
 
 
 class _OneDb:
