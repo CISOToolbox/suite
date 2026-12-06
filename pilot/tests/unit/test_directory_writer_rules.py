@@ -117,7 +117,7 @@ async def test_the_import_leaves_out_an_address_outside_the_organisation(db):
     csv = "email;nom\nout@gmail.com;Out\nin@medsecure.example;In\n"
     res = await d.import_csv(UploadFile(io.BytesIO(csv.encode()), filename="p.csv", headers=Headers({"content-type": "text/csv"})),
                              user=None, db=db)
-    assert res == {"imported": 1, "accounts": 0, "unreadable": 1}
+    assert res == {"imported": 1, "accounts": 0, "dated": 0, "unreadable": 1, "ignored_dates": []}
     db.expunge_all()
     emails = {u.email for u in (await db.execute(select(User))).scalars().all()}
     assert "out@gmail.com" not in emails and "in@medsecure.example" in emails
