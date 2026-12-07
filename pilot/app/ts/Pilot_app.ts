@@ -2661,8 +2661,30 @@ window._dirExportForAccess = function() {
 // ═══════════════════════════════════════════════════════════════
 
 function _renderUsers(c: HTMLElement) {
-    _loadUsers().then(function() { _doRenderUsers(c); }).catch(function() { _doRenderUsers(c); });
+    Promise.all([_loadUsers(), _loadSuiteRoles()]).then(function() { _doRenderUsers(c); }).catch(function() { _doRenderUsers(c); });
 }
+
+/** Suite roles (FEAT-80): a right per module defined once, held by users. */
+var _suiteRoles: PilotSuiteRole[] = [];
+function _loadSuiteRoles() {
+    if (!window._currentUser || window._currentUser.role !== "admin") { _suiteRoles = []; return Promise.resolve(); }
+    return _fetch("/suite-roles").then(function(r) { _suiteRoles = r || []; }).catch(function() { _suiteRoles = []; });
+}
+
+/** Accounts or suite roles: the two tabs of the permissions screen. */
+var _usrView: "users" | "roles" = "users";
+function _usrTabs(): string {
+    var tab = function(view: string, label: string, n: number) {
+        return '<button type="button" class="ct-tab" role="tab" aria-selected="' + (_usrView === view) + '" data-click="_usrSetView" data-args=\'' + _da(view) + '\'>'
+             + esc(label) + ' <span class="ct-count">' + n + '</span></button>';
+    };
+    return '<div class="ct-tabs ct-mb-3" role="tablist">' + tab("users", t("pilot.users.tab_users"), _users.length)
+         + tab("roles", t("pilot.roles.tab"), _suiteRoles.length) + '</div>';
+}
+window._usrSetView = function(view: any) { _usrView = view === "roles" ? "roles" : "users"; _renderPanel(); };
+
+function _modRoleLabel(r: string): string { return r ? t("pilot.users.modrole." + r) : t("pilot.roles.no_access"); }
+
 // Per-module role definitions
 var _MODULE_ROLES: Record<string, string[]> = {
     risk:       ["", "viewer", "editor", "admin"],
@@ -2670,12 +2692,20 @@ var _MODULE_ROLES: Record<string, string[]> = {
     compliance: ["", "viewer", "editor", "admin"],
     audit:      ["", "viewer", "editor", "admin"],
     asset:      ["", "viewer", "contributor", "admin"],
-    access:     ["", "manager", "control", "admin"],
+    access:     ["", "viewer", "manager", "control", "admin"],
     surface:    ["", "viewer", "triager", "admin"],
     appsec:     ["", "viewer", "triager", "admin"],
     watch:      ["", "viewer", "editor", "admin"]
 };
-var _MODULE_LABELS: Record<string, string> = { risk: "Risk", vendor: "Vendor", compliance: "Compl.", audit: "Audit", asset: "Asset", access: "Access", surface: "Surface", appsec: "AppSec", watch: "Watch" };
+// Pilot's own right (the account's role, src/suite_roles.py PILOT_LADDER):
+// set by roles and overrides like a module's; an approved account with none
+// is a reader, so a user's cell offers no "no access".
+var _PILOT_LADDER = ["", "viewer", "user", "admin"];
+var _PILOT_DEFAULT = "viewer";
+/** Every right a role or an override sets: Pilot first, then the modules. */
+var _RIGHT_KEYS = ["pilot"].concat(Object.keys(_MODULE_ROLES));
+function _rightLadder(key: string): string[] { return key === "pilot" ? _PILOT_LADDER : (_MODULE_ROLES[key] || []); }
+var _MODULE_LABELS: Record<string, string> = { pilot: "Pilot", risk: "Risk", vendor: "Vendor", compliance: "Compliance", audit: "Audit", asset: "Asset", access: "Access", surface: "Surface", appsec: "AppSec", watch: "Watch" };
 
 function _doRenderUsers(c: HTMLElement) {
     var h = '<h2>' + t("pilot.users.title") + '</h2>';
@@ -2684,53 +2714,254 @@ function _doRenderUsers(c: HTMLElement) {
         c.innerHTML = h;
         return;
     }
+    h += _usrTabs();
+    if (_usrView === "roles") { c.innerHTML = h + _rolesHtml(); return; }
+    h += '<p class="ct-text-meta ct-muted ct-mb-3">' + esc(t("pilot.users.intro")) + '</p>';
     h += '<div class="ct-scroll-x"><table class="ct-table">';
-    h += '<thead><tr><th>' + t("pilot.users.col_user") + '</th><th>' + t("pilot.directory.col_email") + '</th><th>' + t("pilot.users.col_pilot_role") + '</th>';
-    Object.keys(_MODULE_ROLES).forEach(function(m) { h += '<th class="ct-ta-c ct-text-label">' + esc(_MODULE_LABELS[m]) + '</th>'; });
-    h += '<th>' + t("pilot.users.col_ai") + '</th><th class="ct-text-label">' + t("pilot.users.col_login") + '</th><th></th></tr></thead><tbody>';
+    h += '<thead><tr><th>' + t("pilot.users.col_user") + '</th><th>' + t("pilot.directory.col_email") + '</th><th>' + t("pilot.users.col_status") + '</th>'
+       + '<th>' + esc(t("pilot.users.col_roles")) + '</th><th class="ct-ta-c">' + t("pilot.users.col_ai") + '</th>'
+       + '<th class="ct-text-label">' + t("pilot.users.col_login") + '</th><th></th></tr></thead><tbody>';
 
     _users.forEach(function(u) {
         if (u.deletion_requested_at) {
             h += _deletionPendingRow(u);
             return;
         }
-        var perms = u.permissions || {};
-        h += '<tr>';
-        h += '<td><div class="ct-flex ct-items-center ct-gap-1">';
+        h += '<tr data-user="' + esc(u.email) + '">';
+        h += '<td><button type="button" class="ct-btn ct-flex ct-items-center ct-gap-1" data-variant="ghost" data-size="sm" data-click="_usrOpen" data-args=\'' + _da(u.id) + '\''
+           + ' title="' + esc(t("pilot.users.edit")) + '">';
         // The avatar comes from the identity provider. The CSP blocks it, so
         // the image never actually displayed: all that was left was a request
         // to the IdP from the administrator's browser on every render of this
         // table. We only render what the suite serves itself.
         if (u.picture && /^(\/|data:)/.test(u.picture)) {
-            h += '<img src="' + esc(u.picture) + '" style="width:20px;height:20px;border-radius:50%">';
+            h += '<img src="' + esc(u.picture) + '" class="ct-avatar" alt="">';
         }
-        h += '<span>' + esc(u.name || "-") + '</span></div></td>';
+        h += '<span class="ct-strong">' + esc(u.name || "-") + '</span></button></td>';
         h += '<td class="ct-text-meta ct-muted">' + esc(u.email) + '</td>';
-        h += '<td><select data-change="_changeRole" data-args=\'["' + u.id + '"]\' data-pass-value>';
-        ["admin", "user", "viewer", "pending"].forEach(function(r) {
-            h += '<option value="' + r + '"' + (u.role === r ? ' selected' : '') + '>' + t("pilot.users.role." + r) + '</option>';
-        });
-        h += '</select></td>';
-
-        Object.keys(_MODULE_ROLES).forEach(function(m) {
-            var roles = _MODULE_ROLES[m];
-            var current = perms[m] || "";
-            h += '<td class="ct-ta-c"><select data-change="_changeModPerm" data-args=\'["' + u.id + '","' + m + '"]\' data-pass-value style="font-size:var(--ct-text-label);padding:var(--ct-s1) var(--ct-s1);width:85px">';
-            roles.forEach(function(r) {
-                var label = r ? t("pilot.users.modrole." + r) : "—";
-                h += '<option value="' + esc(r) + '"' + (current === r ? ' selected' : '') + '>' + esc(label) + '</option>';
-            });
-            h += '</select></td>';
-        });
-
-        h += '<td class="ct-ta-c"><input type="checkbox"' + (u.ai_enabled === "true" ? ' checked' : '') + ' data-change="_toggleAI" data-args=\'["' + u.id + '"]\' data-pass-el></td>';
+        h += '<td>' + (u.role === "pending"
+            ? '<span class="ct-badge" data-tone="medium">' + esc(t("pilot.users.status.pending")) + '</span>'
+            : '<span class="ct-badge" data-tone="low">' + esc(t("pilot.users.status.active")) + '</span>') + '</td>';
+        var held = (u.suite_roles || []).map(function(id) { return _suiteRoles.find(function(r) { return r.id === id; }); }).filter(Boolean) as PilotSuiteRole[];
+        var nOverrides = Object.keys(u.permission_overrides || {}).length;
+        h += '<td><div class="ct-flex ct-items-center ct-gap-1 pilot-user-roles">'
+           + (held.length ? held.map(function(r) { return '<span class="ct-badge" data-tone="neutral">' + esc(r.name) + '</span>'; }).join("")
+                          : '<span class="ct-muted">—</span>')
+           + (nOverrides ? '<span class="ct-badge" data-tone="info" title="' + esc(_usrOverridesTitle(u)) + '">' + esc(t("pilot.users.n_overrides", { n: nOverrides })) + '</span>' : '')
+           + '</div></td>';
+        h += '<td class="ct-ta-c">' + (u.ai_enabled === "true" ? _icon("check", 14) : '<span class="ct-muted">—</span>') + '</td>';
         h += '<td class="ct-text-label ct-muted">' + (u.last_login ? u.last_login.split("T")[0] : "-") + '</td>';
-        h += '<td class="ct-ta-c"><button class="ct-btn" data-variant="ghost" title="' + t("pilot.users.delete") + '"'
+        h += '<td class="ct-ta-c ct-nowrap"><button class="ct-btn" data-variant="ghost" data-icon data-click="_usrOpen" data-args=\'' + _da(u.id) + '\''
+           + ' title="' + esc(t("pilot.users.edit")) + '" aria-label="' + esc(t("pilot.users.edit")) + '">' + _icon("pencil", 16) + '</button>'
+           + '<button class="ct-btn" data-variant="ghost" data-icon title="' + t("pilot.users.delete") + '" aria-label="' + t("pilot.users.delete") + '"'
            + ' data-click="_deleteUser" data-args=\'["' + u.id + '","' + esc(u.email) + '"]\'>' + _icon("trash", 16) + '</button></td>';
         h += '</tr>';
     });
     h += '</tbody></table></div>';
     c.innerHTML = h;
+}
+
+/** "Risk: Admin, Audit: no access" — the overrides an account carries. */
+function _usrOverridesTitle(u: PilotUser): string {
+    var o = u.permission_overrides || {};
+    return _RIGHT_KEYS.filter(function(k) { return k in o; })
+        .map(function(k) { return _MODULE_LABELS[k] + " : " + _modRoleLabel(o[k]); }).join(", ");
+}
+
+/** The suite roles: one row per role, a right per module, its holders. */
+function _rolesHtml(): string {
+    var h = '<div class="ct-row ct-row-between ct-mb-3"><h3>' + esc(t("pilot.roles.title", { n: _suiteRoles.length })) + '</h3>'
+          + '<button class="ct-btn" data-variant="primary" data-click="_roleAdd">' + esc(t("pilot.action.add")) + '</button></div>'
+          + '<p class="ct-text-meta ct-muted ct-mb-3">' + esc(t("pilot.roles.intro")) + '</p>';
+    if (!_suiteRoles.length) return h + '<div class="ct-muted ct-p-5 ct-ta-c">' + esc(t("pilot.roles.empty")) + '</div>';
+    h += '<div class="ct-scroll-x"><table class="ct-table"><thead><tr><th>' + esc(t("pilot.roles.col_name")) + '</th>';
+    _RIGHT_KEYS.forEach(function(m) { h += '<th class="ct-ta-c ct-text-label">' + esc(_MODULE_LABELS[m]) + '</th>'; });
+    h += '<th class="ct-ta-c">' + esc(t("pilot.roles.col_holders")) + '</th><th></th></tr></thead><tbody>';
+    _suiteRoles.forEach(function(r) {
+        h += '<tr data-role="' + esc(r.name) + '"><td><button type="button" class="ct-btn" data-variant="ghost" data-size="sm" data-click="_roleEdit" data-args=\'' + _da(r.id) + '\''
+           + ' title="' + esc(t("pilot.roles.rename")) + '"><span class="ct-strong">' + esc(r.name) + '</span></button>'
+           + (r.description ? '<div class="ct-text-meta ct-muted">' + esc(r.description) + '</div>' : '') + '</td>';
+        _RIGHT_KEYS.forEach(function(m) {
+            var current = r.permissions[m] || "";
+            var label = r.name + " — " + _MODULE_LABELS[m];
+            h += '<td class="ct-ta-c pilot-perm" data-module="' + m + '"><select class="ct-select" data-size="xs" data-change="_roleSetPerm" data-args=\'' + _da(r.id, m) + '\' data-pass-value'
+               + ' title="' + esc(label) + '" aria-label="' + esc(label) + '">';
+            _rightLadder(m).forEach(function(v) {
+                h += '<option value="' + esc(v) + '"' + (current === v ? ' selected' : '') + '>' + esc(v ? t("pilot.users.modrole." + v) : "—") + '</option>';
+            });
+            h += '</select></td>';
+        });
+        h += '<td class="ct-ta-c">' + r.holders.length + '</td>'
+           + '<td class="ct-ta-c"><button class="ct-btn" data-variant="ghost" data-click="_roleDelete" data-args=\'' + _da(r.id) + '\''
+           + ' title="' + esc(t("pilot.roles.delete")) + '" aria-label="' + esc(t("pilot.roles.delete")) + '">' + _icon("trash", 16) + '</button></td></tr>';
+    });
+    return h + '</tbody></table></div>';
+}
+
+function _roleModal(r: PilotSuiteRole | null) {
+    var body = '<div class="ct-form">'
+        + '<div class="ct-field"><label class="ct-label" for="srm-name">' + esc(t("pilot.roles.col_name")) + '</label>'
+        + '<input type="text" class="ct-input" id="srm-name" maxlength="255" value="' + esc(r ? r.name : "") + '" placeholder="' + esc(t("pilot.roles.name_placeholder")) + '"></div>'
+        + '<div class="ct-field"><label class="ct-label" for="srm-description">' + esc(t("pilot.roles.col_description")) + '</label>'
+        + '<textarea class="ct-textarea" id="srm-description" rows="2">' + esc(r ? r.description : "") + '</textarea></div></div>';
+    ct_modal.open({
+        title: r ? r.name : t("pilot.roles.new"), body: body, size: "md",
+        buttons: [
+            { id: "cancel", label: t("pilot.action.cancel") },
+            { id: "save", label: t("pilot.action.save"), primary: true, result: function() {
+                var name = _dirInputValue("srm-name");
+                if (!name) { showStatus(t("pilot.roles.name_required"), true); return false; }
+                var desc = document.getElementById("srm-description") as HTMLTextAreaElement | null;
+                return { name: name, description: desc ? desc.value.trim() : "" };
+            } }
+        ]
+    }).then(function(result: any) {
+        if (!result) return;
+        (r ? _fetch("/suite-roles/" + r.id, { method: "PUT", body: result }) : _fetch("/suite-roles", { method: "POST", body: result }))
+            .then(function() {
+                showStatus(t(r ? "pilot.roles.updated" : "pilot.roles.created"));
+                _loadSuiteRoles().then(function() { _renderPanel(); });
+            }).catch(function(e) { showStatus(e.message, true); });
+    });
+}
+window._roleAdd = function() { _roleModal(null); };
+window._roleEdit = function(id: any) {
+    var r = _suiteRoles.find(function(x) { return x.id === id; });
+    if (r) _roleModal(r);
+};
+
+/** A role's right on one module: every holder's effective right follows,
+ *  except on the modules they have an override for. */
+window._roleSetPerm = function(id: any, mod: any, value: any) {
+    var r = _suiteRoles.find(function(x) { return x.id === id; });
+    if (!r) return;
+    var perms: Record<string, string> = Object.assign({}, r.permissions);
+    if (value) perms[mod] = value; else delete perms[mod];
+    _fetch("/suite-roles/" + id, { method: "PUT", body: { permissions: perms } }).then(function() {
+        showStatus(t("pilot.roles.perm_updated", { role: r!.name, mod: _MODULE_LABELS[mod] || mod, n: r!.holders.length }));
+        Promise.all([_loadSuiteRoles(), _loadUsers()]).then(function() { if (_panel === "users") _renderPanel(); });
+    }).catch(function(e) { showStatus(e.message, true); _renderPanel(); });
+};
+
+window._roleDelete = function(id: any) {
+    var r = _suiteRoles.find(function(x) { return x.id === id; });
+    if (!r) return;
+    ct_modal.confirm({ title: t("pilot.roles.delete_title"), message: t("pilot.roles.delete_msg", { name: r.name, n: r.holders.length }), danger: true })
+        .then(function(ok) {
+            if (!ok) return;
+            _fetch("/suite-roles/" + id, { method: "DELETE" }).then(function() {
+                showStatus(t("pilot.roles.deleted", { name: r!.name }));
+                Promise.all([_loadSuiteRoles(), _loadUsers()]).then(function() { _renderPanel(); });
+            }).catch(function(e) { showStatus(e.message, true); });
+        });
+};
+
+/** What the roles ticked in the account window give on `key`. */
+function _usrDlgRoleRight(key: string): string {
+    var ladder = _rightLadder(key);
+    var best = "";
+    document.querySelectorAll<HTMLInputElement>('input[data-usr-role]:checked').forEach(function(box) {
+        var r = _suiteRoles.find(function(x) { return x.id === box.value; });
+        var v = r ? (r.permissions[key] || "") : "";
+        if (ladder.indexOf(v) > ladder.indexOf(best)) best = v;
+    });
+    return best || (key === "pilot" ? _PILOT_DEFAULT : "");
+}
+
+/** Keep the account window true to its choices: what the roles ticked give,
+ *  and which rights are overridden. */
+window._usrDlgRefresh = function() {
+    document.querySelectorAll<HTMLSelectElement>('select[data-usr-right]').forEach(function(sel) {
+        var key = sel.getAttribute("data-usr-right") || "";
+        var opt = sel.querySelector<HTMLOptionElement>('option[value="__role__"]');
+        if (opt) opt.textContent = t("pilot.users.from_roles", { role: _modRoleLabel(_usrDlgRoleRight(key)) });
+        var row = sel.closest("tr");
+        if (row) row.classList.toggle("pilot-perm-override", sel.value !== "__role__");
+    });
+};
+
+/** One account in a window: its status, its suite roles, its right on Pilot
+ *  and on each module — what the roles give, or an override of its own — and
+ *  the AI assistant. Saved at once. */
+window._usrOpen = function(uid: any) {
+    var u = _users.find(function(x) { return x.id === uid; });
+    if (!u) return;
+    var overrides = u.permission_overrides || {};
+    var status = u.role === "pending" ? "pending" : "active";
+    var body = '<div class="ct-form">';
+    body += '<div class="ct-form-2col">'
+        + '<div class="ct-field"><label class="ct-label" for="usr-status">' + esc(t("pilot.users.col_status")) + '</label>'
+        + '<select class="ct-select" id="usr-status">'
+        + ["active", "pending"].map(function(st) { return '<option value="' + st + '"' + (status === st ? ' selected' : '') + '>' + esc(t("pilot.users.status." + st)) + '</option>'; }).join("")
+        + '</select></div>'
+        + '<div class="ct-field"><span class="ct-label">' + esc(t("pilot.users.col_ai")) + '</span>'
+        + '<label class="ct-check"><input type="checkbox" id="usr-ai"' + (u.ai_enabled === "true" ? ' checked' : '') + '>'
+        + '<span class="ct-check-box">' + _icon("check", 12) + '</span>' + esc(t("pilot.users.ai_label")) + '</label></div></div>';
+    body += '<div class="ct-field"><span class="ct-label">' + esc(t("pilot.users.col_roles")) + '</span>';
+    if (_suiteRoles.length) {
+        body += '<div class="ct-flex ct-gap-3 pilot-user-roles">' + _suiteRoles.map(function(r) {
+            return '<label class="ct-check"><input type="checkbox" data-usr-role value="' + esc(r.id) + '" data-change="_usrDlgRefresh"'
+                 + ((u!.suite_roles || []).indexOf(r.id) >= 0 ? ' checked' : '') + '>'
+                 + '<span class="ct-check-box">' + _icon("check", 12) + '</span>' + esc(r.name) + '</label>';
+        }).join("") + '</div>';
+    } else {
+        body += '<span class="ct-hint">' + esc(t("pilot.users.no_roles_yet")) + '</span>';
+    }
+    body += '</div>';
+    body += '<div class="ct-field"><span class="ct-label">' + esc(t("pilot.users.dlg_rights")) + '</span>'
+        + '<span class="ct-hint">' + esc(t("pilot.users.dlg_rights_hint")) + '</span>'
+        + '<table class="ct-table pilot-rights"><tbody>';
+    _RIGHT_KEYS.forEach(function(k) {
+        var ladder = k === "pilot" ? _PILOT_LADDER.slice(1) : _rightLadder(k);
+        var current = k in overrides ? overrides[k] : "__role__";
+        body += '<tr data-module="' + k + '"><td>' + esc(_MODULE_LABELS[k]) + '</td><td>'
+            + '<select class="ct-select" data-size="sm" data-usr-right="' + k + '" data-change="_usrDlgRefresh" aria-label="' + esc(_MODULE_LABELS[k]) + '">'
+            + '<option value="__role__"' + (current === "__role__" ? ' selected' : '') + '></option>'
+            + ladder.map(function(v) { return '<option value="' + esc(v) + '"' + (current === v ? ' selected' : '') + '>' + esc(_modRoleLabel(v)) + '</option>'; }).join("")
+            + '</select></td></tr>';
+    });
+    body += '</tbody></table></div></div>';
+    ct_modal.open({
+        title: u.name || u.email, body: body, size: "md",
+        buttons: [
+            { id: "cancel", label: t("pilot.action.cancel") },
+            { id: "save", label: t("pilot.action.save"), primary: true, result: function() {
+                var next: Record<string, string> = {};
+                document.querySelectorAll<HTMLSelectElement>('select[data-usr-right]').forEach(function(sel) {
+                    if (sel.value !== "__role__") next[sel.getAttribute("data-usr-right") || ""] = sel.value;
+                });
+                var roles: string[] = [];
+                document.querySelectorAll<HTMLInputElement>('input[data-usr-role]:checked').forEach(function(b) { roles.push(b.value); });
+                var st = (document.getElementById("usr-status") as HTMLSelectElement).value;
+                var ai = (document.getElementById("usr-ai") as HTMLInputElement).checked ? "true" : "false";
+                // Only what changed: an untouched list would still be
+                // recomputed and journaled as a change.
+                var out: any = {};
+                var same = function(a: string[], b: string[]) { return a.slice().sort().join(",") === b.slice().sort().join(","); };
+                if (!same(roles, u!.suite_roles || [])) out.suite_roles = roles;
+                var pairs = function(o: Record<string, string>) { return Object.keys(o).map(function(k) { return k + "=" + o[k]; }); };
+                if (!same(pairs(next), pairs(overrides))) out.overrides = next;
+                if (st !== status) {
+                    // Approving or suspending reaches the whole suite: said and confirmed.
+                    if (!confirm(t("pilot.users.status_confirm." + st, { email: u!.email }))) return false;
+                    out.status = st;
+                }
+                if (ai !== (u!.ai_enabled === "true" ? "true" : "false")) out.ai_enabled = ai;
+                return out;
+            } }
+        ]
+    }).then(function(result: any) {
+        if (!result || !Object.keys(result).length) return;
+        _usrPut(uid, result, t("pilot.users.saved"));
+    });
+    window._usrDlgRefresh!();
+};
+
+function _usrPut(uid: string, body: any, done: string) {
+    _fetch("/users/" + uid, { method: "PUT", body: body }).then(function() {
+        showStatus(done);
+        Promise.all([_loadUsers(), _loadSuiteRoles()]).then(function() { if (_panel === "users") _renderPanel(); });
+    }).catch(function(e) { showStatus(e.message, true); _renderPanel(); });
 }
 
 // Modules whose answer settles a deletion (see _DELETION_CONFIRMED in
@@ -2755,27 +2986,13 @@ function _deletionPendingRow(u: PilotUser): string {
     h += '<td>' + esc(u.name || "-") + '</td>';
     h += '<td class="ct-text-meta">' + esc(u.email) + '</td>';
     h += '<td><span class="ct-bg-high-tint ct-text-high-ink ct-text-label ct-py-1 ct-px-1 ct-r-sm ct-nowrap">' + esc(t("pilot.users.deletion_pending")) + '</span></td>';
-    h += '<td colspan="' + (Object.keys(_MODULE_ROLES).length + 2) + '" class="ct-text-label">'
+    h += '<td colspan="' + 3 + '" class="ct-text-label">'
        + esc(t("pilot.users.deletion_waiting")) + ' ' + (waiting.length ? waiting.join(", ") : "-") + '</td>';
     h += '<td class="ct-ta-c"><button class="ct-btn" data-variant="ghost" data-click="_deleteUser" data-args=\'' + _da(u.id, u.email, true) + '\'>'
        + esc(t("pilot.users.deletion_retry")) + '</button></td>';
     h += '</tr>';
     return h;
 }
-
-window._changeRole = function(uid: string, role: string) {
-    // A global role change reaches every module: confirmed, like a deletion,
-    // and the select is put back when declined.
-    var user = _users.find(function(u) { return u.id === uid; });
-    if (!user || !confirm(t("pilot.users.role_confirm", { email: user.email, role: t("pilot.users.role." + role) }))) {
-        _renderPanel();
-        return;
-    }
-    _fetch("/users/" + uid, { method: "PUT", body: { role: role } }).then(function() {
-        showStatus(t("pilot.users.role_updated"));
-        _loadUsers().then(function() { _renderPanel(); });
-    });
-};
 
 // `retry`: the account is already pending deletion, the call only asks the
 // modules that have not confirmed again — no new confirmation.
@@ -2794,23 +3011,6 @@ window._deleteUser = function(uid: string, email: string, retry?: boolean) {
         var msg = e.message || "";
         showStatus(t("pilot.common.error_msg", { msg: msg }));
     });
-};
-
-window._changeModPerm = function(uid: string, mod: string, role: string) {
-    // Read all current permissions from the row
-    var user = _users.find(function(u) { return u.id === uid; });
-    var perms = Object.assign({}, (user && user.permissions) || {});
-    perms[mod] = role;
-    // Remove empty entries
-    Object.keys(perms).forEach(function(k) { if (!perms[k]) delete perms[k]; });
-    _fetch("/users/" + uid, { method: "PUT", body: { permissions: perms } }).then(function() {
-        showStatus(t("pilot.users.perms_updated", { mod: mod }));
-        _loadUsers().then(function() { if (_panel === "users") _renderPanel(); });
-    });
-};
-
-window._toggleAI = function(uid: string, el: HTMLInputElement) {
-    _fetch("/users/" + uid, { method: "PUT", body: { ai_enabled: el.checked ? "true" : "false" } }).then(function() { showStatus(t("pilot.users.ai_updated")); });
 };
 
 // ═══════════════════════════════════════════════════════════════

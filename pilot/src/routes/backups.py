@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user, require_admin
 from src.database import get_db, async_session
 from src.models import AppSettings, Base, ModuleRegistry, User
+from src.suite_roles import PILOT_LADDER, reader_overrides, settle_legacy_rights
 from src.version_common import version_payload
 
 router = APIRouter(prefix="/api/backups", tags=["backups"])
@@ -212,10 +213,14 @@ async def _pilot_self_export(db: AsyncSession) -> list[dict]:
         Personnel as _Personnel,
         Project as _Project,
         ProjectMeasure as _ProjectMeasure,
+        SuiteRole as _SuiteRole,
         User as _User,
+        UserSuiteRole as _UserSuiteRole,
     )
 
     users = (await db.execute(select(_User))).scalars().all()
+    suite_roles = (await db.execute(select(_SuiteRole))).scalars().all()
+    user_suite_roles = (await db.execute(select(_UserSuiteRole))).scalars().all()
     personnel = (await db.execute(select(_Personnel))).scalars().all()
     registry = (await db.execute(select(_ModuleRegistry))).scalars().all()
     projects = (await db.execute(select(_Project))).scalars().all()
@@ -241,6 +246,8 @@ async def _pilot_self_export(db: AsyncSession) -> list[dict]:
         "organization": "",
         "data": {
             "users": [_serialize_row(u) for u in users],
+            "suite_roles": [_serialize_row(r) for r in suite_roles],
+            "user_suite_roles": [_serialize_row(r) for r in user_suite_roles],
             "personnel": [_serialize_row(p) for p in personnel],
             "module_registry": [_serialize_row(m) for m in registry],
             "projects": [_serialize_row(p) for p in projects],
@@ -254,6 +261,27 @@ async def _pilot_self_export(db: AsyncSession) -> list[dict]:
             "app_settings": safe_settings,
         },
     }]
+
+
+async def _keep_restorer_admin(db: AsyncSession, user: User) -> None:
+    """Lockout guard after a Pilot restore, which rewrites `users`. A backup
+    that predates the admin who triggered it would lock them out the moment
+    the transaction lands: they are re-inserted, admin. One that holds them
+    without the right, and no other administrator, would leave the suite
+    without one: they get it back, as an override of their own."""
+    from src.suite_roles import count_admins
+    restorer = (await db.execute(select(User).where(User.email == user.email))).scalar_one_or_none()
+    if restorer is None:
+        db.add(User(email=user.email, name=user.name, picture=user.picture,
+                    provider=user.provider, provider_id=user.provider_id,
+                    role="admin", modules=user.modules or [],
+                    permission_overrides={"pilot": "admin"}))
+    elif await count_admins(db) == 0:
+        restorer.permission_overrides = {**(restorer.permission_overrides or {}), "pilot": "admin"}
+        restorer.role = "admin"
+    else:
+        return
+    await db.commit()
 
 
 async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
@@ -276,14 +304,17 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
         Personnel as _Personnel,
         Project as _Project,
         ProjectMeasure as _ProjectMeasure,
+        SuiteRole as _SuiteRole,
         User as _User,
+        UserSuiteRole as _UserSuiteRole,
     )
 
     def _coerce(model, payload):
         # Type-aware: _serialize_row emits datetimes/dates as ISO strings;
         # asyncpg needs real datetime/date objects back.
-        from sqlalchemy import Date as _Date, DateTime as _DateTime
+        from sqlalchemy import Date as _Date, DateTime as _DateTime, Uuid as _Uuid
         from datetime import date as _date
+        import uuid as _uuid
         cols = {c.name: c for c in model.__table__.columns}
         out = {}
         for k, v in payload.items():
@@ -295,6 +326,8 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
                         v = datetime.fromisoformat(v)
                     elif isinstance(cols[k].type, _Date):
                         v = _date.fromisoformat(v)
+                    elif isinstance(cols[k].type, _Uuid):
+                        v = _uuid.UUID(v)
                 except ValueError:
                     v = None
             out[k] = v
@@ -311,6 +344,8 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
     await db.execute(_delete(_Project))
     await db.execute(_delete(_Personnel))
     await db.execute(_delete(_ModuleRegistry))
+    await db.execute(_delete(_UserSuiteRole))
+    await db.execute(_delete(_SuiteRole))
     await db.execute(_delete(_User))
     # AppSettings: only wipe the keys we are about to rewrite — leave
     # backup_* and ai_* untouched (so the restore does not delete the
@@ -337,8 +372,31 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
         await db.execute(_delete(_AppSettings).where(_AppSettings.key == k))
 
     # Parents first, then children
+    # A backup from before Pilot's right joined the roles: nothing in it sets
+    # "pilot", and every account's role was set by hand. It becomes an
+    # override, as the migration did (an approved account always has one
+    # afterwards, from a role or an override).
+    pilot_unset = not any("pilot" in (r.get("permissions") or {}) for r in data.get("suite_roles") or []) \
+        and not any("pilot" in (r.get("permission_overrides") or {}) for r in data.get("users") or [])
     for row in data.get("users") or []:
-        db.add(_User(**_coerce(_User, row)))
+        user_row = _coerce(_User, row)
+        if "permission_overrides" not in row:
+            # A backup from before the suite roles (FEAT-80): every right was
+            # set by hand, so each becomes an override, as the migration did.
+            user_row["permission_overrides"] = settle_legacy_rights(row.get("permissions"))
+        if pilot_unset and row.get("role") in PILOT_LADDER:
+            user_row["permission_overrides"] = {**(user_row.get("permission_overrides") or {}), "pilot": row["role"]}
+            if row["role"] == "viewer":
+                # A reader then read every module by its global role; now
+                # only Pilot: the modules it read become overrides, as the
+                # migration did.
+                kept = reader_overrides(user_row.get("permissions"), user_row["permission_overrides"])
+                user_row["permission_overrides"] = {**user_row["permission_overrides"], **kept}
+                user_row["permissions"] = {**(user_row.get("permissions") or {}), **kept}
+                user_row["modules"] = sorted(m for m, r in user_row["permissions"].items() if r)
+        db.add(_User(**user_row))
+    for row in data.get("suite_roles") or []:
+        db.add(_SuiteRole(**_coerce(_SuiteRole, row)))
     for row in data.get("personnel") or []:
         db.add(_Personnel(**_coerce(_Personnel, row)))
     for row in data.get("module_registry") or []:
@@ -348,6 +406,8 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
     for row in data.get("kpi_definitions") or []:
         db.add(_KpiDefinition(**_coerce(_KpiDefinition, row)))
     await db.flush()
+    for row in data.get("user_suite_roles") or []:
+        db.add(_UserSuiteRole(**_coerce(_UserSuiteRole, row)))
     for row in data.get("project_measures") or []:
         db.add(_ProjectMeasure(**_coerce(_ProjectMeasure, row)))
     for row in data.get("measure_cache") or []:
@@ -625,16 +685,8 @@ async def restore_backup(backup_key: str, user: User = Depends(get_current_user)
                 import logging
                 logging.getLogger("pilot").warning(f"Pilot self-restore failed: {e}")
                 errors += 1
-        # Lockout guard: the restore wipes+rewrites `users`; if the backup
-        # predates the admin who triggered it, they would lose access the
-        # moment the transaction lands. Re-insert them (admin) if absent.
         if user is not None:
-            existing = await db.execute(select(User).where(User.email == user.email))
-            if existing.scalar_one_or_none() is None:
-                db.add(User(email=user.email, name=user.name, picture=user.picture,
-                            provider=user.provider, provider_id=user.provider_id,
-                            role="admin", modules=user.modules or []))
-                await db.commit()
+            await _keep_restorer_admin(db, user)
         return {"ok": True, "module": "pilot", "restored": restored, "errors": errors, "left_out": left_out}
 
     result = await db.execute(select(ModuleRegistry).where(ModuleRegistry.id == module_id))

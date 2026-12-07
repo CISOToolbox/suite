@@ -130,7 +130,7 @@ async def test_pending_account_does_not_enter_the_directory(db):
 async def test_approval_enters_the_account_in_the_directory(client, db):
     await _user(db, "admin@medsecure.example", "admin")
     pending = await _user(db, "newcomer@medsecure.example", "pending")
-    r = await client.put(f"/api/users/{pending.id}", json={"role": "user"})
+    r = await client.put(f"/api/users/{pending.id}", json={"status": "active"})
     assert r.status_code == 200
     entry = await _personnel(db, "newcomer@medsecure.example")
     assert entry is not None
@@ -148,7 +148,7 @@ async def test_approved_account_signing_in_enters_the_directory(db):
 async def test_other_role_changes_create_no_entry(client, db):
     await _user(db, "admin@medsecure.example", "admin")
     viewer = await _user(db, "carol@medsecure.example", "viewer")
-    r = await client.put(f"/api/users/{viewer.id}", json={"role": "user"})
+    r = await client.put(f"/api/users/{viewer.id}", json={"overrides": {"pilot": "user"}})
     assert r.status_code == 200
     assert await _personnel(db, "carol@medsecure.example") is None
 

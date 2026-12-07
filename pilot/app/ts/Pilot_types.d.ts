@@ -189,11 +189,22 @@ interface PilotUser {
     email: string;
     role?: string;           // admin | user | viewer | pending
     picture?: string;
-    permissions?: Record<string, string>;
+    permissions?: Record<string, string>;                // effective right per module
+    suite_roles?: string[];                              // ids of the suite roles held
+    permission_overrides?: Record<string, string>;       // the user's own, "" = no access
+    permission_sources?: Record<string, string>;         // per module: "role" | "override"
     ai_enabled?: string;     // "true" | "false" (stored as a string on the backend side)
     last_login?: string;
     deletion_requested_at?: string | null;           // set while a module has not confirmed the deletion
     deletion_report?: Record<string, string> | null; // last answer of each module
+}
+
+interface PilotSuiteRole {
+    id: string;
+    name: string;
+    description: string;
+    permissions: Record<string, string>;   // {module: role}
+    holders: string[];                     // user ids
 }
 
 interface PilotCurrentUser {
@@ -452,11 +463,15 @@ interface Window {
     _dirFilter?: (val: any) => void;
     _dirImportFromAccess?: () => void;
     _dirExportForAccess?: () => void;
-    _changeRole?: (uid: string, role: string) => void;
-    _changeModPerm?: (uid: string, mod: string, role: string) => void;
+    _usrSetView?: (view: any) => void;
+    _usrOpen?: (uid: any) => void;
+    _usrDlgRefresh?: () => void;
+    _roleAdd?: () => void;
+    _roleEdit?: (id: any) => void;
+    _roleSetPerm?: (id: any, mod: any, value: any) => void;
+    _roleDelete?: (id: any) => void;
     _deleteUser?: (uid: string, email: string, retry?: boolean) => void;
     _resyncModules?: () => void;
-    _toggleAI?: (uid: string, el: HTMLInputElement) => void;
     _saveBackupConfig?: () => void;
     _runBackup?: (mod: string) => void;
     _bkToggleOne?: (key: string, el: HTMLInputElement) => void;

@@ -901,7 +901,8 @@ def test_every_login_page_names_its_own_module() -> list[str]:
 # ── Module roles: one ladder per module, the same in Pilot and the module ─
 #
 # Pilot's user screen offers, per module, the roles of that module's ladder;
-# a standalone module offers the same ones (auth_common.MODULE_ROLES). The two
+# Pilot's backend ranks them to combine suite roles (src/suite_roles.py); a
+# standalone module offers the same ones (auth_common.MODULE_ROLES). The
 # tables must agree, and every role of a ladder must be one the module's own
 # routes know.
 
@@ -914,8 +915,8 @@ def _pilot_role_ladders() -> dict[str, list[str]]:
             for m, roles in re.findall(r"(\w+):\s*\[([^\]]*)\]", block.group(1))}
 
 
-def _module_role_ladders(mod: Path) -> dict | None:
-    common = mod / "src" / "auth_common.py"
+def _module_role_ladders(mod: Path, source: str = "auth_common.py") -> dict | None:
+    common = mod / "src" / source
     if not common.exists():
         return None
     for node in ast.walk(ast.parse(common.read_text(encoding="utf-8"))):
@@ -931,6 +932,15 @@ def test_module_role_ladders_agree() -> list[str]:
     pilot = _pilot_role_ladders()
     if not pilot:
         return ["pilot/app/ts/Pilot_app.ts: _MODULE_ROLES not found"]
+    if _module_role_ladders(REPO_ROOT / "pilot", "suite_roles.py") != pilot:
+        problems.append("pilot/src/suite_roles.py: MODULE_ROLES differs from Pilot's _MODULE_ROLES")
+    # Pilot's own ladder: the frontend's starts with "" (a role leaving it unset).
+    ts = (REPO_ROOT / "pilot" / "app" / "ts" / "Pilot_app.ts").read_text(encoding="utf-8")
+    py = (REPO_ROOT / "pilot" / "src" / "suite_roles.py").read_text(encoding="utf-8")
+    front = re.search(r"var _PILOT_LADDER\s*=\s*\[([^\]]*)\]", ts)
+    back = re.search(r"^PILOT_LADDER[^=]*=\s*\(([^)]*)\)", py, re.M)
+    if not front or not back or re.findall(r'"([a-z]*)"', front.group(1)) != [""] + re.findall(r'"([a-z]+)"', back.group(1)):
+        problems.append("pilot: _PILOT_LADDER (Pilot_app.ts) differs from PILOT_LADDER (suite_roles.py)")
     for mod in _modules():
         if not (mod / "src" / "auth_common.py").exists():
             continue  # Pilot: its own src/auth.py, the table lives in its frontend

@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_db
 from src.models import User
+from src.suite_roles import module_global_role
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
@@ -86,7 +87,7 @@ async def user_status(
     return {
         "exists": True,
         "active": user.role != "pending" and user.deletion_requested_at is None,
-        "role": user.role or "",
+        "role": module_global_role(user.role),
         "modules": list(user.modules or []),
         "module_role": str((user.permissions or {}).get(module) or "") if module else "",
     }
