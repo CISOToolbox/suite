@@ -202,6 +202,9 @@ async def test_only_an_admin_manages_roles(client, db, monkeypatch):
     app.dependency_overrides[auth.get_current_user] = lambda: viewer
     assert (await client.get("/api/suite-roles")).status_code == 403
     assert (await client.post("/api/suite-roles", json={"name": "X"})).status_code == 403
+    rid = "00000000-0000-0000-0000-000000000001"
+    assert (await client.put(f"/api/suite-roles/{rid}", json={"permissions": {"risk": "admin"}})).status_code == 403
+    assert (await client.delete(f"/api/suite-roles/{rid}")).status_code == 403
     assert (await client.put(f"/api/users/{viewer.id}", json={"overrides": {"risk": "admin"}})).status_code == 403
 
 
@@ -209,6 +212,7 @@ async def test_backup_from_before_roles_keeps_rights_as_overrides(db):
     from src.routes.backups import _pilot_self_export, _pilot_self_restore
     await _user(db, "kim@medsecure.example", permissions={"risk": "editor", "audit": ""})
     data = (await _pilot_self_export(db))[0]["data"]
+    data.pop("rights_format")                                 # an export from before the marker
     for row in data["users"]:
         row.pop("permission_overrides")
     data.pop("suite_roles")
@@ -301,6 +305,7 @@ async def test_backup_from_before_pilot_rights_keeps_roles_as_overrides(db):
     await _user(db, "ola@medsecure.example", role="admin", overrides={"risk": "editor"})
     await _user(db, "pam@medsecure.example", role="pending")
     data = (await _pilot_self_export(db))[0]["data"]
+    data.pop("rights_format")                                 # an export from before the marker
     await _pilot_self_restore(db, data)
     db.expire_all()
     users = {u.email: u for u in (await db.execute(select(User))).scalars()}
@@ -310,13 +315,47 @@ async def test_backup_from_before_pilot_rights_keeps_roles_as_overrides(db):
 
 async def test_backup_with_pilot_rights_is_restored_as_is(db):
     from src.routes.backups import _pilot_self_export, _pilot_self_restore
-    await _user(db, "ray@medsecure.example", role="admin", overrides={"pilot": "admin"})
-    await _user(db, "sam@medsecure.example", role="user")       # Pilot right from a role
+    sam = await _user(db, "sam@medsecure.example", role="user")
+    role = SuiteRole(name="Writers", permissions={"pilot": "user"})
+    db.add(role)
+    await db.flush()
+    db.add(UserSuiteRole(user_id=sam.id, role_id=role.id))       # Pilot right from a role
+    await db.commit()
     data = (await _pilot_self_export(db))[0]["data"]
     await _pilot_self_restore(db, data)
     db.expire_all()
     sam = (await db.execute(select(User).where(User.email == "sam@medsecure.example"))).scalar_one()
     assert sam.permission_overrides == {}
+    assert sam.role == "user"
+
+
+async def test_current_backup_without_any_pilot_right_is_not_taken_for_an_old_one(db):
+    # An instance without authentication may have approved accounts and no
+    # Pilot right anywhere: the export's marker says it is current.
+    from src.routes.backups import _pilot_self_export, _pilot_self_restore
+    await _user(db, "tim@medsecure.example", role="viewer")
+    data = (await _pilot_self_export(db))[0]["data"]
+    await _pilot_self_restore(db, data)
+    db.expire_all()
+    tim = (await db.execute(select(User).where(User.email == "tim@medsecure.example"))).scalar_one()
+    assert tim.permission_overrides == {} and tim.permissions == {} and tim.role == "viewer"
+
+
+async def test_restore_recomputes_rights_set_off_a_ladder(db):
+    # A right stored before the roles with a value off its ladder grants
+    # nothing after the restore: the effective right is recomputed, never
+    # taken from the backup.
+    from src.routes.backups import _pilot_self_export, _pilot_self_restore
+    await _user(db, "uma@medsecure.example", role="user", permissions={"access": "editor", "risk": "triager"})
+    data = (await _pilot_self_export(db))[0]["data"]
+    data.pop("rights_format")
+    for row in data["users"]:
+        row.pop("permission_overrides")
+    await _pilot_self_restore(db, data)
+    db.expire_all()
+    uma = (await db.execute(select(User).where(User.email == "uma@medsecure.example"))).scalar_one()
+    assert uma.permission_overrides == {"risk": "viewer", "pilot": "user"}
+    assert uma.permissions == {"risk": "viewer"} and uma.modules == ["risk"]
 
 
 async def test_restore_that_leaves_no_admin_gives_the_restorer_the_right(db):
@@ -391,10 +430,24 @@ async def test_backup_from_before_pilot_rights_keeps_a_readers_modules(db):
     await _user(db, "abe@medsecure.example", role="viewer", permissions={"risk": "editor", "audit": ""},
                 overrides={"risk": "editor"})
     data = (await _pilot_self_export(db))[0]["data"]
+    data.pop("rights_format")                                 # an export from before the marker
     await _pilot_self_restore(db, data)
     db.expire_all()
     u = (await db.execute(select(User).where(User.email == "abe@medsecure.example"))).scalar_one()
     readable = {"vendor", "compliance", "asset", "access", "surface", "appsec", "watch"}
     assert u.permission_overrides == {"risk": "editor", "pilot": "viewer", **{m: "viewer" for m in readable}}
-    assert u.permissions["risk"] == "editor" and u.permissions["audit"] == ""
+    assert u.permissions == {"risk": "editor", **{m: "viewer" for m in readable}}   # recomputed
     assert set(u.modules) == readable | {"risk"}
+
+
+
+async def test_a_single_right_of_a_role_is_merged(client, db):
+    u = await _user(db, "vic@medsecure.example")
+    rid = await _role(client, "R", {"risk": "editor", "audit": "viewer"})
+    await client.put(f"/api/users/{u.id}", json={"suite_roles": [rid]})
+    r = await client.put(f"/api/suite-roles/{rid}", json={"permissions_set": {"asset": "viewer"}})
+    assert r.json()["permissions"] == {"risk": "editor", "audit": "viewer", "asset": "viewer"}
+    r = await client.put(f"/api/suite-roles/{rid}", json={"permissions_set": {"audit": ""}})
+    assert r.json()["permissions"] == {"risk": "editor", "asset": "viewer"}
+    assert (await _fresh(db, u.id)).permissions == {"risk": "editor", "asset": "viewer"}
+    assert (await client.put(f"/api/suite-roles/{rid}", json={"permissions_set": {"risk": "owner"}})).status_code == 400

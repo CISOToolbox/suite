@@ -2666,9 +2666,13 @@ function _renderUsers(c: HTMLElement) {
 
 /** Suite roles (FEAT-80): a right per module defined once, held by users. */
 var _suiteRoles: PilotSuiteRole[] = [];
+// The list could not be read: an account window would show no role ticked
+// and its save would withdraw them all, so it does not open.
+var _suiteRolesFailed = false;
 function _loadSuiteRoles() {
     if (!window._currentUser || window._currentUser.role !== "admin") { _suiteRoles = []; return Promise.resolve(); }
-    return _fetch("/suite-roles").then(function(r) { _suiteRoles = r || []; }).catch(function() { _suiteRoles = []; });
+    return _fetch("/suite-roles").then(function(r) { _suiteRoles = r || []; _suiteRolesFailed = false; })
+        .catch(function() { _suiteRoles = []; _suiteRolesFailed = true; });
 }
 
 /** Accounts or suite roles: the two tabs of the permissions screen. */
@@ -2835,9 +2839,11 @@ window._roleEdit = function(id: any) {
 window._roleSetPerm = function(id: any, mod: any, value: any) {
     var r = _suiteRoles.find(function(x) { return x.id === id; });
     if (!r) return;
-    var perms: Record<string, string> = Object.assign({}, r.permissions);
-    if (value) perms[mod] = value; else delete perms[mod];
-    _fetch("/suite-roles/" + id, { method: "PUT", body: { permissions: perms } }).then(function() {
+    // This cell only, merged by the server: another administrator editing
+    // another cell of the same role meanwhile keeps theirs.
+    var cell: Record<string, string> = {};
+    cell[mod] = value || "";
+    _fetch("/suite-roles/" + id, { method: "PUT", body: { permissions_set: cell } }).then(function() {
         showStatus(t("pilot.roles.perm_updated", { role: r!.name, mod: _MODULE_LABELS[mod] || mod, n: r!.holders.length }));
         Promise.all([_loadSuiteRoles(), _loadUsers()]).then(function() { if (_panel === "users") _renderPanel(); });
     }).catch(function(e) { showStatus(e.message, true); _renderPanel(); });
@@ -2886,6 +2892,7 @@ window._usrDlgRefresh = function() {
 window._usrOpen = function(uid: any) {
     var u = _users.find(function(x) { return x.id === uid; });
     if (!u) return;
+    if (_suiteRolesFailed) { showStatus(t("pilot.users.roles_unavailable"), true); return; }
     var overrides = u.permission_overrides || {};
     var status = u.role === "pending" ? "pending" : "active";
     var body = '<div class="ct-form">';

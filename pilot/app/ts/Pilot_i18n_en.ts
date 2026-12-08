@@ -640,6 +640,7 @@ _registerTranslations("en", {
   "pilot.users.dlg_rights": "Rights",
   "pilot.users.dlg_rights_hint": "By default each right comes from the roles ticked, the highest one winning. Any other choice is an override of this account's own, kept when its roles change.",
   "pilot.users.saved": "Account updated",
+  "pilot.users.roles_unavailable": "The suite roles could not be loaded: reload the page before editing an account.",
   "pilot.users.ai_label": "AI assistant enabled",
   "pilot.users.intro": "Each account gets, on Pilot and on each module, the highest right of its suite roles; an approved account with no Pilot right is a viewer, which opens Pilot only: module access comes from the roles and overrides alone. Click an account to change its roles, override a right or approve it.",
   "pilot.users.col_roles": "Suite roles",

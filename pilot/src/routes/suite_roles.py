@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user, require_admin
 from src.database import get_db
 from src.models import SuiteRole, User, UserSuiteRole
-from src.suite_roles import check_rights, count_admins, holders, keep_an_admin, recompute
+from src.suite_roles import check_rights, count_admins, holders, keep_an_admin, lock_rights, recompute
 
 router = APIRouter(prefix="/api/suite-roles", tags=["suite-roles"])
 
@@ -76,6 +76,7 @@ async def create_suite_role(body: dict, request: Request, user: Optional[User] =
                             db: AsyncSession = Depends(get_db)):
     require_admin(user)
     name = _name(body.get("name"))
+    await lock_rights(db)
     await _unique_name(db, name)
     role = SuiteRole(name=name, description=str(body.get("description") or "").strip(),
                      permissions=_rights(body.get("permissions") or {}))
@@ -89,6 +90,7 @@ async def create_suite_role(body: dict, request: Request, user: Optional[User] =
 async def update_suite_role(role_id: uuid.UUID, body: dict, request: Request,
                             user: Optional[User] = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_admin(user)
+    await lock_rights(db)
     role = await db.get(SuiteRole, role_id)
     if not role:
         raise HTTPException(status_code=404, detail="Role not found")
@@ -99,11 +101,27 @@ async def update_suite_role(role_id: uuid.UUID, body: dict, request: Request,
         role.name = name
     if "description" in body:
         role.description = str(body.get("description") or "").strip()
+    if "permissions" in body and "permissions_set" in body:
+        raise HTTPException(status_code=400, detail="Send permissions or permissions_set, not both")
     if "permissions" in body:
         role.permissions = _rights(body.get("permissions"))
+    elif "permissions_set" in body:
+        # Some rights only, merged under the lock into the stored ones: two
+        # administrators each editing a cell of the same role keep both.
+        merged = dict(role.permissions or {})
+        try:
+            patch = check_rights(body.get("permissions_set"), allow_none=True)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid permissions: {e}")
+        for key, value in patch.items():
+            if value:
+                merged[key] = value
+            else:
+                merged.pop(key, None)
+        role.permissions = merged
     role.updated_at = datetime.now(timezone.utc)
     held = await holders(db, role.id)
-    if "permissions" in body:
+    if "permissions" in body or "permissions_set" in body:
         admins = await count_admins(db)
         await recompute(db, held)
         await keep_an_admin(db, admins)
@@ -119,6 +137,7 @@ async def delete_suite_role(role_id: uuid.UUID, request: Request, user: Optional
     """Delete a role; its holders keep their other roles and their overrides,
     and their effective right is recomputed without it."""
     require_admin(user)
+    await lock_rights(db)
     role = await db.get(SuiteRole, role_id)
     if not role:
         raise HTTPException(status_code=404, detail="Role not found")

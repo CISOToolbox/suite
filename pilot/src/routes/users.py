@@ -15,7 +15,7 @@ from src.models import ModuleRegistry, NotificationPrefs, SuiteRole, User, UserS
 from src.routes.auth import _ensure_directory_entry
 from src.routes.directory import _push_personnel_to_modules, _retire_directory_entry
 from src.schemas import UserResponse, UserUpdate
-from src.suite_roles import apply_effective, check_rights, count_admins, effective_permissions, keep_an_admin, roles_by_user
+from src.suite_roles import apply_effective, check_rights, count_admins, effective_permissions, keep_an_admin, lock_rights, roles_by_user
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -71,7 +71,10 @@ async def _set_suite_roles(db: AsyncSession, target: User, role_ids: list[uuid.U
 async def update_user(user_id: uuid.UUID, body: UserUpdate, request: Request,
                       user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_admin(user)
-    target = await db.get(User, user_id)
+    await lock_rights(db)
+    # Read again under the lock: the acting admin editing their own account
+    # is already in the session, loaded before it.
+    target = await db.get(User, user_id, populate_existing=True)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     if target.deletion_requested_at is not None:
@@ -121,10 +124,12 @@ async def update_user(user_id: uuid.UUID, body: UserUpdate, request: Request,
         request.state.journal_details = journal
     if body.ai_enabled is not None:
         target.ai_enabled = body.ai_enabled
-        # Push ai_enabled to all modules
-        await _sync_user_to_modules(target, db)
     await db.commit()
     await db.refresh(target)
+    if body.ai_enabled is not None:
+        # Pushed to the modules once committed: lock_rights is released, and
+        # a slow module holds no other rights change back.
+        await _sync_user_to_modules(target, db)
     return _response(target, roles)
 
 
@@ -159,7 +164,10 @@ async def delete_user(user_id: uuid.UUID, user: User = Depends(get_current_user)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     # Same guard as the role change: no path back through the UI once the
-    # suite has no administrator left.
+    # suite has no administrator left — under the same lock, so a deletion
+    # and a demotion of the last other admin cannot both pass.
+    await lock_rights(db)
+    await db.refresh(target)
     if target.role == "admin":
         remaining = await db.execute(_other_active_admins(target))
         if not remaining.scalar():

@@ -642,6 +642,7 @@ _registerTranslations("fr", {
   "pilot.users.dlg_rights": "Droits",
   "pilot.users.dlg_rights_hint": "Par défaut, chaque droit vient des rôles cochés, le plus haut l'emporte. Tout autre choix est une surcharge propre au compte, conservée quand ses rôles changent.",
   "pilot.users.saved": "Compte mis à jour",
+  "pilot.users.roles_unavailable": "Les rôles suite n'ont pas pu être chargés : rechargez la page avant de modifier un compte.",
   "pilot.users.ai_label": "Assistant IA activé",
   "pilot.users.intro": "Chaque compte reçoit, sur Pilot et sur chaque module, le plus haut droit de ses rôles suite ; un compte approuvé sans droit Pilot est Lecteur, ce qui n'ouvre que Pilot : l'accès aux modules vient des seuls rôles et surcharges. Cliquez sur un compte pour changer ses rôles, surcharger un droit ou l'approuver.",
   "pilot.users.col_roles": "Rôles suite",
