@@ -437,17 +437,24 @@ https://<your-domain>/auth/callback/oidc
 
 ### Role model
 
-Access control has **two levels**: a suite-level role on the Pilot account,
-and one role per module, assigned in **Pilot > Permissions**.
+Every right is set in **Pilot > Permissions**, on Pilot itself and on each
+module. **Suite roles** define a right per module (Pilot included) once; an
+account holds any number of them and gets, per right, the highest its roles
+give. An account may also carry its own **override** on a right, up or down,
+"no access" included, kept whenever its roles change.
 
-**Suite-level roles** (the Pilot account itself):
+**Right on Pilot** (the account's role):
 
-| Role | Scope | Assigned by |
-|------|-------|-------------|
-| `admin` | Full access to every module + user management, settings, backups & restore | First user auto-promoted; others set by admin |
-| `user` | Only the modules where a per-module role was assigned (no role = no access, 403) | Admin assigns per-module roles |
-| `viewer` | Read-only on every module (maps to the read tier everywhere) | Set by admin |
-| `pending` | No access (awaiting admin approval) | Default for new signups |
+| Role | Scope |
+|------|-------|
+| `admin` | Full access to every module + user management, settings, backups & restore |
+| `user` | Writes in Pilot (projects, measures, directory); modules as per its module rights |
+| `viewer` | Reads Pilot; modules as per its module rights. The default of an approved account with no Pilot right |
+
+An account is also **pending** (a new signup, no access at all) or **active**:
+an admin approves it, and it then gets the rights of its roles and overrides.
+The suite always keeps one administrator: a change that would remove the
+last one is refused.
 
 **Per-module roles.** Each module names its roles after its own domain, but
 they all map onto the same three permission tiers (enforced in
@@ -469,13 +476,14 @@ What Pilot > Permissions offers per module, and what each role is for:
 | **Compliance** | `viewer` → `editor` → `admin` | controls, remediation measures, evidences |
 | **Audit** | `viewer` → `editor` → `admin` | audits, findings, corrective actions |
 | **Asset** | `viewer` → `contributor` → `admin` | inventory entries; connectors stay admin |
-| **Access** | `manager` → `control`/`admin` | `manager`: review campaigns, decisions. `control` is admin-equivalent: sign-off, delete/share. No read-only role — every Access user acts on reviews |
+| **Access** | `viewer` → `manager` → `control`/`admin` | `manager`: review campaigns, decisions. `control` is admin-equivalent: sign-off, delete/share |
 | **Surface** | `viewer` → `triager` → `admin` | triage findings (status, false-positive, remediation measure); targets & scan config stay admin |
 | **AppSec** | `viewer` → `triager` → `admin` | applications, finding triage, remediation measures; scanner config stays admin |
 | **Watch** | `viewer` → `editor` → `admin` | watch scopes, monitored targets, digests |
 
-A suite `admin` is admin in every module regardless of the matrix; a suite
-`viewer` gets the read tier everywhere without per-module assignment.
+A Pilot `admin` is admin in every module regardless of the matrix. Any other
+account reaches a module only through its right there: a Pilot `viewer` or
+`user` with no right on a module has no access to it.
 
 ## AI Integration
 

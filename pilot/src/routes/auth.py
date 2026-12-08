@@ -24,6 +24,7 @@ from src.auth import (
 from src.database import get_db
 from src.models import Personnel, User
 from src.schemas import UserResponse
+from src.suite_roles import module_global_role
 
 logger = logging.getLogger(__name__)
 
@@ -464,6 +465,9 @@ async def _upsert_user(db: AsyncSession, email: str, name: str, picture: str, pr
             email=email, name=name, picture=picture, provider=provider,
             provider_id=provider_id, role=role,
             modules=list(VALID_MODULES) if role == "admin" else [],
+            # The first account administers the suite: an override of its
+            # own, so no role edit can take that away (src/suite_roles.py).
+            permission_overrides={"pilot": "admin"} if role == "admin" else {},
             last_login=now,
         )
         db.add(user)
@@ -578,7 +582,7 @@ def _set_module_cookies(response: Response, user: User) -> None:
         response.set_cookie(
             module_cookie_name(module),
             create_module_jwt(
-                str(user.id), user.email, user.role, module,
+                str(user.id), user.email, module_global_role(user.role), module,
                 user.permissions or {}, name=user.name or "",
             ),
             httponly=True, samesite="lax",

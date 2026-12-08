@@ -502,3 +502,12 @@
 
 /* Extracted from the markup: the class existed, its style lived next to it. */
 .conn-result { margin-left:auto; font-size:var(--ct-text-meta); align-self:center; color:var(--ct-ink-2); }
+
+/* Permissions screen (FEAT-80): a module cell, and the one a user's own
+   override sets, marked apart from what their suite roles give. */
+.pilot-perm { white-space: nowrap; }
+.pilot-perm .ct-select { width: 92px; }
+.pilot-perm-override .ct-select { border-color: var(--ct-accent); background: var(--ct-accent-tint); color: var(--ct-accent-ink); font-weight: 600; }
+.pilot-user-roles { flex-wrap: wrap; min-width: 120px; }
+.pilot-rights .ct-select { width: 100%; }
+.pilot-rights td:first-child { width: 40%; }

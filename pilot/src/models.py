@@ -36,7 +36,14 @@ class User(Base):
     provider_id = Column(String(255), nullable=False)
     role = Column(String(50), default="user", server_default=text("'user'"))
     modules = Column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
+    # The effective right per module, {module: role}: what the token and the
+    # internal status hand the modules. Computed from the suite roles and the
+    # overrides below (src/suite_roles.py), never written directly.
     permissions = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    # This user's own right on a module, {module: role | ""}, replacing what
+    # the suite roles give ("" = no access). Kept apart from the roles, so
+    # editing or deleting a role never touches it (FEAT-80).
+    permission_overrides = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
     ai_enabled = Column(String(5), default="false", server_default=text("'false'"))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
     last_login = Column(DateTime(timezone=True), nullable=True)
@@ -95,6 +102,27 @@ class OrgFunctionMember(Base):
 
     function_id = Column(UUID(as_uuid=True), ForeignKey("org_functions.id", ondelete="CASCADE"), primary_key=True)
     personnel_id = Column(UUID(as_uuid=True), ForeignKey("personnel.id", ondelete="CASCADE"), primary_key=True)
+
+
+class SuiteRole(Base):
+    """A right per module defined once, {module: role}, held by any number of
+    users (FEAT-80). A user holding several gets the highest per module."""
+    __tablename__ = "suite_roles"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
+    name = Column(String(255), nullable=False, unique=True)
+    description = Column(Text, nullable=False, default="", server_default=text("''"))
+    permissions = Column(JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=text("NOW()"))
+
+
+class UserSuiteRole(Base):
+    """A suite role held by a user; goes with the user or the role."""
+    __tablename__ = "user_suite_roles"
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    role_id = Column(UUID(as_uuid=True), ForeignKey("suite_roles.id", ondelete="CASCADE"), primary_key=True)
 
 
 class AppSettings(Base):

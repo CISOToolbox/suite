@@ -37,6 +37,7 @@ from src.routes.restore import router as restore_router
 from src.routes.settings import router as settings_router
 from src.routes.directory import router as directory_router
 from src.routes.functions import router as functions_router
+from src.routes.suite_roles import router as suite_roles_router
 from src.routes.users import router as users_router
 from src.version_common import version_payload
 
@@ -98,6 +99,7 @@ app.include_router(internal_router)
 app.include_router(users_router)
 app.include_router(directory_router)
 app.include_router(functions_router)
+app.include_router(suite_roles_router)
 app.include_router(modules_router)
 app.include_router(notifications_router)
 app.include_router(dashboard_router)

@@ -141,7 +141,7 @@ async def test_pending_deletion_role_cannot_be_changed(client, db, monkeypatch):
     u = await _user(db)
     _modules_answer(monkeypatch, {"watch": "HTTP 503"})
     await client.delete(f"/api/users/{u.id}")
-    r = await client.put(f"/api/users/{u.id}", json={"role": "admin"})
+    r = await client.put(f"/api/users/{u.id}", json={"overrides": {"pilot": "admin"}})
     assert r.status_code == 409
 
 
@@ -150,7 +150,7 @@ async def test_admin_pending_deletion_does_not_count_as_remaining_admin(client, 
     last = await _user(db, email="ada@medsecure.example", role="admin")
     _modules_answer(monkeypatch, {"watch": "HTTP 503"})
     await client.delete(f"/api/users/{leaving.id}")
-    r = await client.put(f"/api/users/{last.id}", json={"role": "user"})
+    r = await client.put(f"/api/users/{last.id}", json={"overrides": {"pilot": "user"}})
     assert r.status_code == 409
 
 
@@ -197,7 +197,7 @@ async def test_new_account_with_the_address_gets_a_fresh_entry(client, db, monke
     newcomer = await pilot_auth._upsert_user(db, email=_EMAIL, name="Bob Durand",
                                              picture="", provider="oidc", provider_id="bob")
     assert newcomer.role == "pending"
-    r = await client.put(f"/api/users/{newcomer.id}", json={"role": "user"})
+    r = await client.put(f"/api/users/{newcomer.id}", json={"status": "active"})
     assert r.status_code == 200
     db.expire_all()
     fresh = await _entry(db, _EMAIL)

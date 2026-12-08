@@ -5,7 +5,7 @@ _ctDeclareHandlers([
     "_addSelectedMeasures", "_aiAddSuggestedMeasures", "_aiApplySuggestedPlan", "_aiClosePanel",
     "_aiCreateSuggestedGroups", "_aiSuggestGroups", "_aiSuggestMeasures", "_aiSuggestProjects",
     "_aiToggleAllMeasures", "_backToProjects", "_bkClearSelection", "_bkFilterChanged", "_bkSelectTab",
-    "_bkToggleAll", "_bkToggleOne", "_bulkPilotMeasuresDelete", "_changeModPerm", "_changeRole",
+    "_bkToggleAll", "_bkToggleOne", "_bulkPilotMeasuresDelete",
     "_clearAiKey", "_connDeleteConfig", "_connNewInstance", "_connOpenConfig", "_connOpenInstance",
     "_connRunNow", "_connRunTest", "_connSetFilter", "_connTestInstance", "_deleteBackup",
     "_deleteProject", "_deleteSelectedBackups", "_deleteUser", "_detachGroupMember", "_dirAccountAdd",
@@ -18,8 +18,9 @@ _ctDeclareHandlers([
     "_linkSelectedMeasures", "_logout", "_newProject", "_openGroupMemberModule", "_openGroupRow",
     "_openMeasure", "_openMeasureRow", "_openModule", "_openNotifPrefs", "_removeMeasure",
     "_restoreBackup", "_resyncModules", "_rstCloseSession", "_rstExplore", "_rstExploreBefore",
+    "_roleAdd", "_roleDelete", "_roleEdit", "_roleSetPerm",
     "_rstModuleChanged", "_rstObjApply", "_rstObjDiff", "_rstPromote", "_rstRefreshJournal",
     "_runAllBackups", "_runBackup", "_saveBackupConfig", "_saveProject", "_saveSettings",
     "_searchMeasuresToAdd", "_setMeasureView", "_showNewMeasureForm", "_syncEvidencesNow",
-    "_syncMeasuresNow", "_toggleAI", "selectPanel"
+    "_syncMeasuresNow", "_usrDlgRefresh", "_usrOpen", "_usrSetView", "selectPanel"
 ]);

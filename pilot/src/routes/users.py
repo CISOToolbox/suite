@@ -5,16 +5,17 @@ import uuid
 from datetime import datetime, timezone
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import delete, select, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.auth import VALID_MODULES, get_current_user, require_admin
+from src.auth import get_current_user, require_admin
 from src.database import get_db
-from src.models import ModuleRegistry, NotificationPrefs, User
+from src.models import ModuleRegistry, NotificationPrefs, SuiteRole, User, UserSuiteRole
 from src.routes.auth import _ensure_directory_entry
 from src.routes.directory import _push_personnel_to_modules, _retire_directory_entry
 from src.schemas import UserResponse, UserUpdate
+from src.suite_roles import apply_effective, check_rights, count_admins, effective_permissions, keep_an_admin, roles_by_user
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -35,67 +36,96 @@ def _other_active_admins(target: User):
                    User.deletion_requested_at.is_(None)))
 
 
+def _response(target: User, roles: list[SuiteRole]) -> UserResponse:
+    """The user with their suite roles, overrides and the source of each
+    effective right."""
+    _, sources = effective_permissions([r.permissions for r in roles], target.permission_overrides)
+    out = UserResponse.model_validate(target)
+    out.suite_roles = [str(r.id) for r in roles]
+    out.permission_overrides = dict(target.permission_overrides or {})
+    out.permission_sources = sources
+    return out
+
+
 @router.get("", response_model=list[UserResponse])
 async def list_users(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_admin(user)
     result = await db.execute(select(User).order_by(User.created_at.desc()))
-    return result.scalars().all()
+    held = await roles_by_user(db)
+    return [_response(u, held.get(u.id, [])) for u in result.scalars().all()]
+
+
+async def _set_suite_roles(db: AsyncSession, target: User, role_ids: list[uuid.UUID]) -> list[SuiteRole]:
+    wanted = set(role_ids)
+    roles = list((await db.execute(select(SuiteRole).where(SuiteRole.id.in_(wanted)))).scalars().all()) if wanted else []
+    missing = wanted - {r.id for r in roles}
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Unknown role: {sorted(map(str, missing))[0]}")
+    await db.execute(delete(UserSuiteRole).where(UserSuiteRole.user_id == target.id))
+    for r in roles:
+        db.add(UserSuiteRole(user_id=target.id, role_id=r.id))
+    return sorted(roles, key=lambda r: r.name)
 
 
 @router.put("/{user_id}", response_model=UserResponse)
-async def update_user(user_id: uuid.UUID, body: UserUpdate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def update_user(user_id: uuid.UUID, body: UserUpdate, request: Request,
+                      user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_admin(user)
     target = await db.get(User, user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     if target.deletion_requested_at is not None:
         raise HTTPException(status_code=409, detail="Refused: this account is being deleted.")
-    if body.role is not None:
-        if body.role not in ("admin", "user", "viewer", "pending"):
-            raise HTTPException(status_code=400, detail="Invalid role")
-        # Refuse the write that would leave the suite with no administrator.
-        # There is no recovery path from that state through the UI: nobody left
-        # can promote anyone, and demoting yourself while sole admin is the
-        # easiest way to get there by accident.
-        if target.role == "admin" and body.role != "admin":
-            remaining = await db.execute(_other_active_admins(target))
-            if not remaining.scalar():
-                raise HTTPException(
-                    status_code=409,
-                    detail="Refused: this would leave the suite without an administrator.",
-                )
-        if target.role == "pending" and body.role != "pending":
-            # Approval: the account enters the directory now, not at its
-            # first sign-in attempt (see _upsert_user).
-            await _ensure_directory_entry(db, target.email, target.name or "")
-        target.role = body.role
-    if body.modules is not None:
-        invalid = set(body.modules) - VALID_MODULES
-        if invalid:
-            raise HTTPException(status_code=400, detail=f"Invalid modules: {invalid}")
-        target.modules = body.modules
-    if body.permissions is not None:
-        # `permissions` was copied in verbatim and then overwrote `modules` —
-        # one line after `modules` had been checked against VALID_MODULES. So
-        # the vetted list was replaced by unvetted keys, and those keys land in
-        # the JWT. Admin-only and fail-closed downstream, so this is a
-        # misconfiguration risk rather than a bypass, but the asymmetry between
-        # the two fields had no reason to exist.
-        invalid = set(body.permissions) - VALID_MODULES
-        if invalid:
-            raise HTTPException(status_code=400, detail=f"Invalid modules in permissions: {sorted(invalid)}")
-        target.permissions = body.permissions
-        # Keep the modules list in sync with the (now validated) permission keys,
-        # unless this same request also set `modules` explicitly.
-        if body.modules is None:
-            target.modules = [m for m, r in body.permissions.items() if r]
+    if body.permissions is not None or body.modules is not None or body.role is not None:
+        # The effective right — on each module and on Pilot (`role`) — follows
+        # the suite roles and the overrides: a client still writing it would
+        # see its change undone at the next role edit. Refused, so it is noticed.
+        raise HTTPException(status_code=400,
+                            detail="role, permissions and modules are computed: set suite_roles and overrides instead.")
+    admins = await count_admins(db)
+    rights_before = {**(target.permissions or {}), "pilot": target.role}
+    journal: dict = {}
+    if body.status is not None:
+        if body.status not in ("pending", "active"):
+            raise HTTPException(status_code=400, detail="Invalid status")
+        was = "pending" if target.role == "pending" else "active"
+        if body.status != was:
+            if was == "pending":
+                # Approval: the account enters the directory now, not at its
+                # first sign-in attempt (see _upsert_user). Its Pilot right
+                # is set below, with the others.
+                await _ensure_directory_entry(db, target.email, target.name or "")
+                target.role = "viewer"
+            else:
+                target.role = "pending"
+            journal["status"] = {"before": was, "after": body.status}
+    if body.overrides is not None:
+        try:
+            overrides = check_rights(body.overrides, allow_none=True)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"Invalid overrides: {e}")
+        journal["overrides"] = {"before": dict(target.permission_overrides or {}), "after": overrides}
+        target.permission_overrides = overrides
+    if body.suite_roles is not None:
+        before = [r.name for r in (await roles_by_user(db, [target.id])).get(target.id, [])]
+        roles = await _set_suite_roles(db, target, body.suite_roles)
+        journal["suite_roles"] = {"before": before, "after": [r.name for r in roles]}
+    else:
+        roles = (await roles_by_user(db, [target.id])).get(target.id, [])
+    if journal:
+        apply_effective(target, roles)
+        # The last administrator cannot be suspended or lose the right,
+        # whether by an override, by a role withdrawn or by themselves.
+        await keep_an_admin(db, admins)
+        journal["permissions"] = {"before": rights_before, "after": {**target.permissions, "pilot": target.role}}
+        request.state.journal_details = journal
     if body.ai_enabled is not None:
         target.ai_enabled = body.ai_enabled
         # Push ai_enabled to all modules
         await _sync_user_to_modules(target, db)
     await db.commit()
     await db.refresh(target)
-    return target
+    return _response(target, roles)
 
 
 @router.delete("/{user_id}")
