@@ -181,12 +181,32 @@ async def recompute(db: AsyncSession, user_ids: Iterable[uuid.UUID]) -> None:
         return
     await db.flush()
     held = await roles_by_user(db, ids)
-    for user in (await db.execute(select(User).where(User.id.in_(ids)))).scalars().all():
+    # populate_existing: an account already in the session (the acting admin,
+    # loaded to authenticate the request) is read again, under lock_rights.
+    q = select(User).where(User.id.in_(ids)).execution_options(populate_existing=True)
+    for user in (await db.execute(q)).scalars().all():
         apply_effective(user, held.get(user.id, []))
 
 
-# pg_advisory_xact_lock key of the last-administrator guard.
-_ADMIN_GUARD_LOCK = 0x5375_6974_6541_646D  # "SuiteAdm"
+# pg_advisory_xact_lock key serialising every change of rights.
+_RIGHTS_LOCK = 0x5375_6974_6541_646D  # "SuiteAdm"
+
+# Written in Pilot's backup since the effective rights follow roles and
+# overrides with Pilot's own right among them (src/routes/backups.py).
+RIGHTS_FORMAT = 2
+
+
+async def lock_rights(db: AsyncSession) -> None:
+    """Serialise the changes of rights until the transaction ends.
+
+    Each change reads roles and overrides, then writes the effective right
+    it computed: two at once (a role edited while it is assigned, two edits
+    of one account) would each miss the other, and nothing would reconcile
+    them afterwards. Admin operations, rare: one at a time costs nothing.
+    Taken before reading what the change depends on. (SQLite, used by the
+    tests, serialises writes by itself.)"""
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RIGHTS_LOCK})
 
 
 def _active_admins():
@@ -208,12 +228,9 @@ async def keep_an_admin(db: AsyncSession, before: int) -> None:
     if before <= 0:
         return
     await db.flush()
-    # Serialised: two administrators demoting each other at once would each
-    # count the other as remaining. The lock lasts until the transaction
-    # ends, so the second counts after the first has committed. (SQLite,
-    # used by the tests, serialises writes by itself.)
-    if db.bind is not None and db.bind.dialect.name == "postgresql":
-        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _ADMIN_GUARD_LOCK})
+    # Under lock_rights (reentrant): two administrators demoting each other
+    # at once would otherwise each count the other as remaining.
+    await lock_rights(db)
     if await count_admins(db) == 0:
         await db.rollback()
         raise HTTPException(status_code=409, detail="Refused: this would leave the suite without an administrator.")

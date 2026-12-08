@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user, require_admin
 from src.database import get_db, async_session
 from src.models import AppSettings, Base, ModuleRegistry, User
-from src.suite_roles import PILOT_LADDER, reader_overrides, settle_legacy_rights
+from src.suite_roles import PILOT_LADDER, RIGHTS_FORMAT, reader_overrides, recompute, settle_legacy_rights
 from src.version_common import version_payload
 
 router = APIRouter(prefix="/api/backups", tags=["backups"])
@@ -245,6 +245,7 @@ async def _pilot_self_export(db: AsyncSession) -> list[dict]:
         "name": "Pilot instance",
         "organization": "",
         "data": {
+            "rights_format": RIGHTS_FORMAT,
             "users": [_serialize_row(u) for u in users],
             "suite_roles": [_serialize_row(r) for r in suite_roles],
             "user_suite_roles": [_serialize_row(r) for r in user_suite_roles],
@@ -372,11 +373,14 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
         await db.execute(_delete(_AppSettings).where(_AppSettings.key == k))
 
     # Parents first, then children
-    # A backup from before Pilot's right joined the roles: nothing in it sets
-    # "pilot", and every account's role was set by hand. It becomes an
-    # override, as the migration did (an approved account always has one
-    # afterwards, from a role or an override).
-    pilot_unset = not any("pilot" in (r.get("permissions") or {}) for r in data.get("suite_roles") or []) \
+    # A backup from before Pilot's right joined the roles: every account's
+    # role was set by hand, and becomes an override, as migration 023 did.
+    # Told apart by the marker the export now writes; without it (exports
+    # older than the marker), by the absence of any "pilot" right, which an
+    # approved account always has afterwards, from a role or an override.
+    marker = data.get("rights_format")
+    pilot_unset = not (isinstance(marker, int) and marker >= RIGHTS_FORMAT) \
+        and not any("pilot" in (r.get("permissions") or {}) for r in data.get("suite_roles") or []) \
         and not any("pilot" in (r.get("permission_overrides") or {}) for r in data.get("users") or [])
     for row in data.get("users") or []:
         user_row = _coerce(_User, row)
@@ -384,16 +388,16 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
             # A backup from before the suite roles (FEAT-80): every right was
             # set by hand, so each becomes an override, as the migration did.
             user_row["permission_overrides"] = settle_legacy_rights(row.get("permissions"))
-        if pilot_unset and row.get("role") in PILOT_LADDER:
-            user_row["permission_overrides"] = {**(user_row.get("permission_overrides") or {}), "pilot": row["role"]}
-            if row["role"] == "viewer":
+        # NULL acted as the column's default, a writer (as migration 024 has it).
+        legacy_role = row.get("role") or "user"
+        if pilot_unset and legacy_role in PILOT_LADDER:
+            user_row["permission_overrides"] = {**(user_row.get("permission_overrides") or {}), "pilot": legacy_role}
+            if legacy_role == "viewer":
                 # A reader then read every module by its global role; now
                 # only Pilot: the modules it read become overrides, as the
                 # migration did.
                 kept = reader_overrides(user_row.get("permissions"), user_row["permission_overrides"])
                 user_row["permission_overrides"] = {**user_row["permission_overrides"], **kept}
-                user_row["permissions"] = {**(user_row.get("permissions") or {}), **kept}
-                user_row["modules"] = sorted(m for m, r in user_row["permissions"].items() if r)
         db.add(_User(**user_row))
     for row in data.get("suite_roles") or []:
         db.add(_SuiteRole(**_coerce(_SuiteRole, row)))
@@ -423,6 +427,10 @@ async def _pilot_self_restore(db: AsyncSession, data: dict) -> dict:
     for k, v in restored_settings:
         db.add(_AppSettings(key=k, value=v))
 
+    # The effective rights are recomputed from the roles and overrides just
+    # restored, never trusted from the backup: a right set off a ladder, or
+    # one stored before the roles, would otherwise stay in force unseen.
+    await recompute(db, [u.id for u in (await db.execute(select(_User))).scalars().all()])
     await db.commit()
     # The registry and the proxy settings may have changed: Pilot re-applies its proxy.
     from src.routes.settings import apply_own_proxy
