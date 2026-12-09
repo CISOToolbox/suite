@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from urllib.parse import quote
 
 from src.auth import SERVICE_TOKEN, get_current_user, require_admin, require_writer
+from src.suite_roles import can_read_module, require_module_write
 from src.database import get_db
 from src.models import ModuleRegistry, User
 
@@ -143,8 +144,11 @@ async def _relay(mod: ModuleRegistry, method: str, path: str, body: Optional[dic
 async def list_nonconformities(status: Optional[str] = None, module: Optional[str] = None,
                                user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     items, errors = await fetch_register(db, "nonconformities", status)
-    if module:
-        items = [it for it in items if it.get("module") == module]
+    # Only the modules the account holds a right on (BUG-175): the register
+    # is read with the service token, past the modules' own checks.
+    items = [it for it in items if can_read_module(user, it.get("module") or "")
+             and (not module or it.get("module") == module)]
+    errors = {m: e for m, e in errors.items() if can_read_module(user, m)}
     return {"items": items, "total": len(items), "errors": errors}
 
 
@@ -152,8 +156,11 @@ async def list_nonconformities(status: Optional[str] = None, module: Optional[st
 async def list_derogations(status: Optional[str] = None, module: Optional[str] = None,
                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     items, errors = await fetch_register(db, "derogations", status)
-    if module:
-        items = [it for it in items if it.get("module") == module]
+    # Only the modules the account holds a right on (BUG-175): the register
+    # is read with the service token, past the modules' own checks.
+    items = [it for it in items if can_read_module(user, it.get("module") or "")
+             and (not module or it.get("module") == module)]
+    errors = {m: e for m, e in errors.items() if can_read_module(user, m)}
     return {"items": items, "total": len(items), "errors": errors}
 
 
@@ -196,6 +203,7 @@ async def declare_nonconformity(body: DeclarationBody, user: User = Depends(get_
                                 db: AsyncSession = Depends(get_db)):
     """A non-conformity declared from the console, created in the module it belongs to."""
     require_writer(user)
+    require_module_write(user, body.module)
     mod = await _module_or_404(db, body.module)
     payload = body.model_dump(exclude={"module"})
     payload["actor"] = _actor(user)

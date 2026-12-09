@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.database import get_db
 from src.models import User
-from src.suite_roles import module_global_role
+from src.suite_roles import can_read_module, module_global_role
 
 router = APIRouter(prefix="/api/internal", tags=["internal"])
 
@@ -241,6 +241,10 @@ async def internal_notification_subscribers(request: Request, db: AsyncSession =
     )).all()
     out = []
     for u, p in rows:
+        # Only an approved account with a right on the module (BUG-175): the
+        # alert tells what the module holds.
+        if u.role == "pending" or not can_read_module(u, module):
+            continue
         block = ((p.module_prefs or {}).get(module)) or {}
         if block.get("alert_enabled"):
             out.append({"email": u.email.lower(), "prefs": _prefs_dict(p)})

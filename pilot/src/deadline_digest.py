@@ -41,6 +41,7 @@ from src.models import (
     NotificationPrefs,
     User,
 )
+from src.suite_roles import can_read_module
 
 logger = logging.getLogger("pilot-deadline-digest")
 
@@ -93,6 +94,12 @@ def classify_due(due: str | None, today: date, upcoming_days: int) -> tuple[str,
     return None
 
 
+def _scope_all(prefs: NotificationPrefs, user: User) -> bool:
+    """"all" is an administrator's scope (routes/notifications.py), checked
+    again at sending: an account demoted since gets its own items only."""
+    return prefs.scope == "all" and user.role == "admin"
+
+
 async def collect_derogation_items(db: AsyncSession, prefs: NotificationPrefs,
                                    user: User, today: date | None = None, directory=None) -> list[dict]:
     """Approved derogations, by end of validity: the risk owner and the
@@ -108,8 +115,11 @@ async def collect_derogation_items(db: AsyncSession, prefs: NotificationPrefs,
         logger.debug("derogations skipped in digest", exc_info=True)
         return []
     items: list[dict] = []
+    every = _scope_all(prefs, user)
     for d in approved + expired:
         if wanted_modules and d.get("module") not in wanted_modules:
+            continue
+        if not can_read_module(user, d.get("module") or ""):
             continue
         cls = classify_due(d.get("valid_until"), today, prefs.upcoming_days)
         if cls is None:
@@ -118,7 +128,7 @@ async def collect_derogation_items(db: AsyncSession, prefs: NotificationPrefs,
         if d.get("status") == "expired" and (cls[0] != "overdue" or cls[1] > 7):
             continue
         who = (d.get("risk_owner") or "", d.get("approver") or "")
-        if prefs.scope != "all" and not any(matches_user(w, user.email, user.name, directory) for w in who):
+        if not every and not any(matches_user(w, user.email, user.name, directory) for w in who):
             continue
         items.append({
             "kind": cls[0], "days": cls[1], "due": (d.get("valid_until") or "")[:10],
@@ -143,6 +153,7 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
     grouped_ids = set((await db.execute(select(MeasureGroupMember.measure_id))).scalars().all())
 
     items: list[dict] = []
+    every = _scope_all(prefs, user)
     rows = (await db.execute(
         select(MeasureCache).where(MeasureCache.data["status"].astext.in_(_OPEN_STATUSES))
     )).scalars().all()
@@ -151,11 +162,13 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
             continue
         if wanted_modules and mc.module not in wanted_modules:
             continue
+        if not can_read_module(user, mc.module):
+            continue
         d = mc.data or {}
         cls = classify_due(d.get("due_date"), today, prefs.upcoming_days)
         if cls is None:
             continue
-        if prefs.scope != "all" and not matches_user(d.get("assignee"), user.email, user.name, directory):
+        if not every and not matches_user(d.get("assignee"), user.email, user.name, directory):
             continue
         items.append({
             "kind": cls[0], "days": cls[1], "due": (d.get("due_date") or "")[:10],
@@ -174,13 +187,17 @@ async def collect_items(db: AsyncSession, prefs: NotificationPrefs,
         cls = classify_due(g.due_date, today, prefs.upcoming_days)
         if cls is None:
             continue
-        if prefs.scope != "all" and not matches_user(g.responsible, user.email, user.name, directory):
+        if not every and not matches_user(g.responsible, user.email, user.name, directory):
             continue
         members = (await db.execute(
             select(MeasureCache)
             .join(MeasureGroupMember, MeasureGroupMember.measure_id == MeasureCache.id)
             .where(MeasureGroupMember.group_id == g.id)
         )).scalars().all()
+        # A group is told as a whole, as the API shows it: only to a
+        # recipient who reads every member's module.
+        if not all(can_read_module(user, m.module) for m in members):
+            continue
         mods: list[str] = []
         for m in members:
             if m.module not in mods:
@@ -403,7 +420,8 @@ async def tick_digests(db: AsyncSession, now: datetime | None = None) -> int:
         select(User, NotificationPrefs)
         .join(NotificationPrefs, NotificationPrefs.user_id == User.id)
         .where(NotificationPrefs.enabled.is_(True),
-               User.deletion_requested_at.is_(None))  # pending deletion: no more mail
+               User.deletion_requested_at.is_(None),  # pending deletion: no more mail
+               User.role != "pending")                 # not approved: none yet
     )).all()
     for user, prefs in pairs:
         if prefs.day_of_week != today.weekday():

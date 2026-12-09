@@ -17,6 +17,7 @@ from src.auth import get_current_user, require_admin
 from src.database import get_db
 from src.models import ModuleRegistry, User
 from src.schemas import ModuleInfo
+from src.suite_roles import visible_modules
 
 router = APIRouter(prefix="/api/modules", tags=["modules"])
 
@@ -107,10 +108,8 @@ async def modules_menu(user: User = Depends(get_current_user), db: AsyncSession 
 @router.get("", response_model=list[ModuleInfo])
 async def list_modules(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     modules = await _ensure_registry(db)
-    user_modules = (user.modules if user else None) or list(_DEFAULTS.keys())
-    if user and user.role == "admin":
-        user_modules = [m.id for m in modules]
-    return [m for m in modules if m.id in user_modules]
+    shown = set(visible_modules(user, [m.id for m in modules]))
+    return [m for m in modules if m.id in shown]
 
 
 @router.post("/health-check")

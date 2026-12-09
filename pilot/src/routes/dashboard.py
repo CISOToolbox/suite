@@ -24,6 +24,7 @@ from src.models import (
     ModuleRegistry,
     User,
 )
+from src.suite_roles import visible_modules
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
@@ -347,9 +348,13 @@ async def _backup_health() -> dict | None:
 async def get_dashboard(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(ModuleRegistry))
     modules = result.scalars().all()
-    user_modules = (user.modules if user else None) or [m.id for m in modules]
-    if user and user.role == "admin":
-        user_modules = [m.id for m in modules]
+    # Only the modules the account holds a right on: the cards, deadlines and
+    # evidence below come from the modules through the service token, past
+    # their own access checks.
+    user_modules = visible_modules(user, [m.id for m in modules])
+    # The caches also hold Pilot's own items (project actions, connector
+    # measures, module "pilot"): Pilot content, shown to every account.
+    cached_modules = [*user_modules, "pilot"]
 
     headers = {"X-Service-Token": SERVICE_TOKEN} if SERVICE_TOKEN else {}
     wanted = [m for m in modules if m.id in user_modules]
@@ -363,7 +368,7 @@ async def get_dashboard(user: User = Depends(get_current_user), db: AsyncSession
     proofs_expired_10d = 0
     # FEAT-08 — cross-module evidence expiry from EvidenceCache.
     from src.models import EvidenceCache as _EvC
-    _ev_rows = (await db.execute(select(_EvC))).scalars().all()
+    _ev_rows = (await db.execute(select(_EvC).where(_EvC.module.in_(cached_modules)))).scalars().all()
     evidences_summary = {
         "total": len(_ev_rows),
         "expired": sum(1 for e in _ev_rows if (e.data or {}).get("status") == "expiree"),
@@ -406,6 +411,7 @@ async def get_dashboard(user: User = Depends(get_current_user), db: AsyncSession
     today_str = date.today().isoformat()
     upcoming_result = await db.execute(
         select(MeasureCache)
+        .where(MeasureCache.module.in_(cached_modules))
         .where(MeasureCache.data["due_date"].astext >= today_str)
         .where(MeasureCache.data["status"].astext.notin_(
             ["completed", "termine", "Terminé",
@@ -432,6 +438,7 @@ async def get_dashboard(user: User = Depends(get_current_user), db: AsyncSession
     # Count completed measures (rough 30d indicator) via SQL
     measures_done_30d = (await db.scalar(
         select(func.count()).select_from(MeasureCache)
+        .where(MeasureCache.module.in_(cached_modules))
         .where(MeasureCache.data["status"].astext.in_(["completed", "termine", "Terminé"]))
     )) or 0
 

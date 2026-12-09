@@ -173,3 +173,80 @@ def test_two_cells_of_one_role_edited_at_once_are_both_kept():
         return lost
 
     assert asyncio.run(run()) == []
+
+
+_DASHBOARD_SCENARIO = """
+import asyncio, os, sys
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from src.models import Base, EvidenceCache, MeasureCache, ModuleRegistry
+from src.routes import dashboard
+
+fetched = []
+
+async def fake_fetch(client, m, headers):
+    fetched.append(m.id)
+    return {"card": {"id": m.id, "name": m.name, "url": "/", "status": "active", "stats": None},
+            "activity": []}
+
+async def no_backups():
+    return None
+
+async def run():
+    engine = create_async_engine(os.environ["PILOT_PG_TEST_URL"])
+    async with engine.begin() as conn:
+        await conn.execute(text("DROP SCHEMA public CASCADE"))
+        await conn.execute(text("CREATE SCHEMA public"))
+        await conn.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    due = (date.today() + timedelta(days=3)).isoformat()
+    async with sessions() as db:
+        for mid in ("risk", "vendor"):
+            db.add(ModuleRegistry(id=mid, name=mid, internal_url="http://" + mid + ":8080",
+                                  external_url="/" + mid + "/", status="active"))
+            db.add(MeasureCache(module=mid, source_id="m1",
+                                data={"title": mid, "due_date": due, "status": "open"}))
+            db.add(EvidenceCache(module=mid, source_id="e1", data={"status": "expiree"}))
+        # Pilot's own action (a project action): Pilot content, shown to all.
+        db.add(MeasureCache(module="pilot", source_id="a1",
+                            data={"title": "pilot", "due_date": due, "status": "open"}))
+        await db.commit()
+
+    async def dashboard_of(user):
+        fetched.clear()
+        dashboard._MODULE_CACHE.clear()   # the per-module card cache (TTL)
+        with patch("src.routes.dashboard._fetch_module", fake_fetch), \\
+                patch("src.routes.dashboard._backup_health", no_backups):
+            async with sessions() as db:
+                return await dashboard.get_dashboard(user, db)
+
+    body = await dashboard_of(SimpleNamespace(role="viewer", modules=["risk"]))
+    assert fetched == ["risk"], fetched
+    assert [c["id"] for c in body["modules"]] == ["risk"], body["modules"]
+    assert sorted(d["module"] for d in body["upcoming"]) == ["pilot", "risk"], body["upcoming"]
+    assert body["kpis"]["evidences"]["total"] == 1, body["kpis"]["evidences"]
+    for everyone in (SimpleNamespace(role="admin", modules=[]), None):   # None: auth disabled
+        body = await dashboard_of(everyone)
+        assert sorted(fetched) == ["risk", "vendor"], fetched
+        assert sorted(d["module"] for d in body["upcoming"]) == ["pilot", "risk", "vendor"], body["upcoming"]
+        assert body["kpis"]["evidences"]["total"] == 2, body["kpis"]["evidences"]
+    await engine.dispose()
+
+asyncio.run(run())
+print("OK")
+"""
+
+
+def test_dashboard_shows_only_the_modules_held():
+    """BUG-175: the cards, deadlines and evidence of a module the account has
+    no right on stay out of its dashboard. Run in a fresh interpreter: its
+    JSONB queries need the models as deployed, not as tests/conftest.py
+    adapts them to SQLite."""
+    import subprocess
+    import sys
+    done = subprocess.run([sys.executable, "-c", _DASHBOARD_SCENARIO], cwd=PILOT,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.strip().endswith("OK"), done.stderr[-2000:]

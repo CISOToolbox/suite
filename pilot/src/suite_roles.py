@@ -209,6 +209,52 @@ async def lock_rights(db: AsyncSession) -> None:
         await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _RIGHTS_LOCK})
 
 
+def visible_modules(user: User | None, module_ids: Iterable[str]) -> list[str]:
+    """The modules whose data Pilot shows this account (its module list,
+    dashboard cards, deadlines): every one to an admin, or with
+    authentication disabled; otherwise those it holds a right on — none for
+    an account without any, a Pilot reader by default."""
+    ids = list(module_ids)
+    if user is None or user.role == "admin":
+        return ids
+    held = set(user.modules or [])
+    return [m for m in ids if m in held]
+
+
+# The `module` of Pilot's own items in the caches (project actions,
+# connector measures): Pilot content, readable by every account.
+PILOT_SOURCE = "pilot"
+
+
+def can_read_module(user: User | None, module: str) -> bool:
+    """May this account see the data Pilot holds or relays for `module`?
+    The modules check nothing when Pilot reads with its service token, so
+    Pilot checks here: a right on the module, any; an admin, or with
+    authentication disabled, every module; Pilot's own items, everyone."""
+    if user is None or user.role == "admin" or module == PILOT_SOURCE:
+        return True
+    return module in (user.modules or [])
+
+
+def can_write_module(user: User | None, module: str) -> bool:
+    """May this account change, through Pilot, what `module` holds? Pilot
+    writes with its service token, past the module's checks: it takes a
+    right above the module's read-only rung. Pilot's own items follow the
+    Pilot right alone (require_writer)."""
+    if user is None or user.role == "admin" or module == PILOT_SOURCE:
+        return True
+    ladder = MODULE_ROLES.get(module, ())
+    role = (user.permissions or {}).get(module, "")
+    if role not in ladder:
+        return False
+    return ladder.index(role) > (0 if ladder[0] == "viewer" else -1)
+
+
+def require_module_write(user: User | None, module: str) -> None:
+    if not can_write_module(user, module):
+        raise HTTPException(status_code=403, detail=f"No write right on module '{module}'")
+
+
 def _active_admins():
     return (select(func.count()).select_from(User)
             .where(User.role == "admin", User.deletion_requested_at.is_(None)))

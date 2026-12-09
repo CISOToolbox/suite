@@ -189,7 +189,8 @@ async def test_digest_reminds_the_risk_owner_of_an_expiring_derogation(db, modul
     from src.deadline_digest import collect_derogation_items, _item_url
     from src.models import NotificationPrefs, User
     import uuid
-    user = User(id=uuid.uuid4(), email="ops@medsecure.example", name="Ops", role="user")
+    user = User(id=uuid.uuid4(), email="ops@medsecure.example", name="Ops", role="user",
+                modules=["compliance", "surface"])
     prefs = NotificationPrefs(user_id=user.id, enabled=True, upcoming_days=14, include_overdue=True,
                               scope="mine", modules=[], lang="en")
     items = await collect_derogation_items(db, prefs, user, today=date.today())
@@ -199,8 +200,22 @@ async def test_digest_reminds_the_risk_owner_of_an_expiring_derogation(db, modul
     assert _item_url(ders[0], {"surface": "/surface/", "compliance": "/compliance/"}, "/") == "/" + ders[0]["module"] + "/?der=" + ders[0]["source_id"] + "#nonconformities"
 
     # someone else gets nothing under scope "mine"
-    other = User(id=uuid.uuid4(), email="nobody@medsecure.example", name="Nobody", role="user")
+    other = User(id=uuid.uuid4(), email="nobody@medsecure.example", name="Nobody", role="user",
+                 modules=["compliance", "surface"])
     assert await collect_derogation_items(db, prefs, other, today=date.today()) == []
+
+    # BUG-175: nothing from a module the recipient holds no right on, even
+    # under scope "all" once no longer an admin.
+    user.modules = ["surface"]
+    assert {i["module"] for i in await collect_derogation_items(db, prefs, user, today=date.today())} == {"surface"}
+    # "all" is re-checked at sending: an account demoted since gets its own
+    # items only, even on modules it holds a right on.
+    prefs.scope = "all"
+    demoted = User(id=uuid.uuid4(), email="former-admin@medsecure.example", name="Former", role="user",
+                   modules=["compliance", "surface"])
+    assert await collect_derogation_items(db, prefs, demoted, today=date.today()) == []
+    demoted.role = "admin"
+    assert len(await collect_derogation_items(db, prefs, demoted, today=date.today())) == 4
 
 
 def test_dashboard_sums_the_register_blocks_of_the_modules():

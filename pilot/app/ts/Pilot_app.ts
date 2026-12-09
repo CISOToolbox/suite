@@ -1605,7 +1605,9 @@ window._saveProject = function() {
     }
     promise.then(function(p) {
         _editingProject = p;
-        showStatus(t("pilot.projects.saved"));
+        showStatus(p && p.cascade_skipped
+            ? t("pilot.projects.saved_cascade_skipped", { n: p.cascade_skipped })
+            : t("pilot.projects.saved"));
         _loadProjects().then(function() { _renderPanel(); });
     }).catch(function(e) { showStatus(t("pilot.common.save_error", { msg: e.message || e }), true); });
 };

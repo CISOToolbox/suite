@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user, require_admin, require_writer
 from src.database import get_db
 from src.models import EvidenceCache, ModuleRegistry, User
+from src.suite_roles import can_read_module, require_module_write
 
 router = APIRouter(prefix="/api/evidences", tags=["evidences"])
 
@@ -38,6 +39,8 @@ async def list_evidences(
     if status:
         q = q.where(EvidenceCache.status == status)
     rows = (await db.execute(q.order_by(EvidenceCache.module, EvidenceCache.source_id))).scalars().all()
+    # Only the modules the account holds a right on (BUG-175).
+    rows = [e for e in rows if can_read_module(user, e.module)]
     return [
         {
             # Module-pushed payload first, then authoritative server-owned keys
@@ -81,8 +84,9 @@ async def update_evidence(
         select(EvidenceCache).where(
             EvidenceCache.module == module, EvidenceCache.source_id == source_id)
     )).scalar_one_or_none()
-    if not ec:
+    if not ec or not can_read_module(user, module):
         raise HTTPException(status_code=404, detail="Evidence not found")
+    require_module_write(user, module)
     mod = (await db.execute(
         select(ModuleRegistry).where(ModuleRegistry.id == module)
     )).scalar_one_or_none()
