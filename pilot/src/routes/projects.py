@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.auth import get_current_user, require_writer
 from src.database import get_db
 from src.models import MeasureCache, ModuleRegistry, Project, ProjectMeasure, User
+from src.suite_roles import can_read_module, can_write_module
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -109,7 +110,9 @@ def _project_to_dict(p: Project, measures: list[dict] | None = None) -> dict:
     }
 
 
-async def _get_project_measures(project_id: uuid.UUID, db: AsyncSession) -> list[dict]:
+async def _get_project_measures(project_id: uuid.UUID, db: AsyncSession, user: Optional[User]) -> list[dict]:
+    """The project's measures this account may see: those of the modules it
+    holds a right on, and Pilot's own (BUG-175)."""
     result = await db.execute(
         select(ProjectMeasure).where(ProjectMeasure.project_id == project_id)
     )
@@ -123,6 +126,8 @@ async def _get_project_measures(project_id: uuid.UUID, db: AsyncSession) -> list
     )
     measures = []
     for mc in mc_result.scalars().all():
+        if not can_read_module(user, mc.module):
+            continue
         d = mc.data or {}
         measures.append({
             "id": str(mc.id),
@@ -145,7 +150,7 @@ async def list_projects(user: User = Depends(get_current_user), db: AsyncSession
     for p in projects:
         if not _can_access(p, user):
             continue
-        measures = await _get_project_measures(p.id, db)
+        measures = await _get_project_measures(p.id, db, user)
         items.append(_project_to_dict(p, measures))
     return items
 
@@ -175,7 +180,7 @@ async def get_project(project_id: uuid.UUID, user: User = Depends(get_current_us
         raise HTTPException(status_code=404, detail="Project not found")
     if not _can_access(p, user):
         raise HTTPException(status_code=403, detail="Access denied")
-    measures = await _get_project_measures(p.id, db)
+    measures = await _get_project_measures(p.id, db, user)
     return _project_to_dict(p, measures)
 
 
@@ -214,12 +219,15 @@ async def update_project(project_id: uuid.UUID, body: ProjectUpdate, user: User 
     p.updated_at = datetime.now(timezone.utc)
     await db.commit()
 
+    skipped = 0
     if body.cascade and body.status and body.status != old_status:
-        await _cascade_status(p, body.status, db)
+        skipped = await _cascade_status(p, body.status, db, user)
 
     await db.refresh(p)
-    measures = await _get_project_measures(p.id, db)
-    return _project_to_dict(p, measures)
+    measures = await _get_project_measures(p.id, db, user)
+    # The measures of a module this account cannot write to were left as they
+    # are: said, so the cascade is not taken for complete.
+    return {**_project_to_dict(p, measures), "cascade_skipped": skipped}
 
 
 @router.delete("/{project_id}", status_code=204)
@@ -253,7 +261,7 @@ async def assign_measures(project_id: uuid.UUID, body: MeasureAssign, user: User
         except ValueError:
             continue
         mc = await db.get(MeasureCache, mid)
-        if not mc:
+        if not mc or not can_read_module(user, mc.module):
             continue
         # Check not already linked
         existing = await db.execute(
@@ -264,7 +272,7 @@ async def assign_measures(project_id: uuid.UUID, body: MeasureAssign, user: User
         db.add(ProjectMeasure(project_id=project_id, measure_id=mid))
 
     await db.commit()
-    measures = await _get_project_measures(p.id, db)
+    measures = await _get_project_measures(p.id, db, user)
     return _project_to_dict(p, measures)
 
 
@@ -279,6 +287,9 @@ async def unassign_measure(project_id: uuid.UUID, measure_id: uuid.UUID, user: U
         raise HTTPException(status_code=404, detail="Project not found")
     if not _can_access(p, user):
         raise HTTPException(status_code=403, detail="Access denied")
+    mc = await db.get(MeasureCache, measure_id)
+    if mc is not None and not can_read_module(user, mc.module):
+        raise HTTPException(status_code=404, detail="Measure not found")
     result = await db.execute(
         select(ProjectMeasure).where(ProjectMeasure.project_id == project_id, ProjectMeasure.measure_id == measure_id)
     )
@@ -289,8 +300,11 @@ async def unassign_measure(project_id: uuid.UUID, measure_id: uuid.UUID, user: U
     return {"ok": True}
 
 
-async def _cascade_status(project: Project, new_status: str, db: AsyncSession) -> None:
-    """Write back status to source modules for all measures in this project."""
+async def _cascade_status(project: Project, new_status: str, db: AsyncSession, user: Optional[User]) -> int:
+    """Write back status to source modules for all measures in this project,
+    except those of a module the account cannot write to (BUG-175): Pilot
+    writes with its service token, past the module's own checks. Returns
+    how many measures were left for that reason."""
     result = await db.execute(
         select(ProjectMeasure).where(ProjectMeasure.project_id == project.id)
     )
@@ -300,9 +314,13 @@ async def _cascade_status(project: Project, new_status: str, db: AsyncSession) -
     mod_result = await db.execute(select(ModuleRegistry))
     mod_map = {m.id: m for m in mod_result.scalars().all()}
 
+    skipped = 0
     for link in links:
         mc = await db.get(MeasureCache, link.measure_id)
         if not mc:
+            continue
+        if not can_write_module(user, mc.module):
+            skipped += 1
             continue
         mod = mod_map.get(mc.module)
         if not mod or not mod.internal_url:
@@ -319,3 +337,4 @@ async def _cascade_status(project: Project, new_status: str, db: AsyncSession) -
         await write_back_measure(mc, {"status": new_status}, mod, raise_on_error=False)
 
     await db.commit()
+    return skipped

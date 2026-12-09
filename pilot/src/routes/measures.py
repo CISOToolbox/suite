@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth import get_current_user, require_admin, require_writer
+from src.suite_roles import can_read_module, require_module_write
 from src.database import get_db
 from src.models import MeasureCache, ModuleRegistry, Project, ProjectMeasure, User
 
@@ -54,7 +55,9 @@ async def list_measures(
     if status:
         query = query.where(MeasureCache.data["status"].as_string() == status)
     result = await db.execute(query.order_by(MeasureCache.module, MeasureCache.source_id))
-    measures = result.scalars().all()
+    # Only the modules the account holds a right on (BUG-175): the cache is
+    # filled with the service token, past the modules' own checks.
+    measures = [mc for mc in result.scalars().all() if can_read_module(user, mc.module)]
 
     items = []
     for mc in measures:
@@ -155,8 +158,9 @@ async def delete_measure(
     deletion to the source module first, then purge the local cache."""
     require_writer(user)
     mc = await db.get(MeasureCache, measure_id)
-    if not mc:
+    if not mc or not can_read_module(user, mc.module):
         raise HTTPException(status_code=404, detail="Measure not found")
+    require_module_write(user, mc.module)
 
     # Write-back: tell the source module to delete the measure too
     if mc.module != "pilot":
@@ -193,8 +197,9 @@ async def update_measure(
 ):
     require_writer(user)
     mc = await db.get(MeasureCache, measure_id)
-    if not mc:
+    if not mc or not can_read_module(user, mc.module):
         raise HTTPException(status_code=404, detail="Measure not found")
+    require_module_write(user, mc.module)
 
     patch_data = {}
     if body.status is not None:

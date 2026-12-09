@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.auth import get_current_user, require_writer
+from src.suite_roles import can_read_module, require_module_write
 from src.database import get_db
 from src.models import MeasureCache, MeasureGroup, MeasureGroupMember, ModuleRegistry, User
 from src.routes.measures import write_back_measure
@@ -145,8 +146,35 @@ async def list_groups(user: User = Depends(get_current_user), db: AsyncSession =
     groups = (await db.execute(select(MeasureGroup).order_by(MeasureGroup.created_at))).scalars().all()
     out = []
     for g in groups:
-        out.append(_group_dict(g, await _load_members(db, g.id)))
+        # A group is shown, and handled, as a whole: only to an account that
+        # reads every member's module (BUG-175). Its canonical fields come
+        # from its members.
+        members = await _load_members(db, g.id)
+        if _reads_all(user, members):
+            out.append(_group_dict(g, members))
     return out
+
+
+def _reads_all(user, members: list[MeasureCache]) -> bool:
+    return all(can_read_module(user, m.module) for m in members)
+
+
+async def _group_or_404(db: AsyncSession, user, group_id) -> tuple[MeasureGroup, list[MeasureCache]]:
+    """The group and its members, if the account reads every member's module;
+    otherwise as if it did not exist."""
+    g = await db.get(MeasureGroup, group_id)
+    members = await _load_members(db, g.id) if g else []
+    if not g or not _reads_all(user, members):
+        raise HTTPException(status_code=404, detail="Group not found")
+    return g, members
+
+
+def _require_write_on(user, members: list[MeasureCache]) -> None:
+    """Steering a group writes to every member's module (_propagate)."""
+    for m in members:
+        if not can_read_module(user, m.module):
+            raise HTTPException(status_code=404, detail="Some measures were not found in the cache")
+        require_module_write(user, m.module)
 
 
 @router.post("", status_code=201)
@@ -163,6 +191,7 @@ async def create_group(body: GroupCreate, user: User = Depends(get_current_user)
     members = (await db.execute(select(MeasureCache).where(MeasureCache.id.in_(ids)))).scalars().all()
     if len(members) != len(set(ids)):
         raise HTTPException(status_code=404, detail="Some measures were not found in the cache")
+    _require_write_on(user, members)
     taken = (await db.execute(
         select(MeasureGroupMember.measure_id).where(MeasureGroupMember.measure_id.in_(ids))
     )).scalars().all()
@@ -195,9 +224,8 @@ async def create_group(body: GroupCreate, user: User = Depends(get_current_user)
 async def update_group(group_id: uuid.UUID, body: GroupUpdate,
                        user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_writer(user)
-    g = await db.get(MeasureGroup, group_id)
-    if not g:
-        raise HTTPException(status_code=404, detail="Group not found")
+    g, members = await _group_or_404(db, user, group_id)
+    _require_write_on(user, members)
     if body.status is not None and body.status not in _VALID_STATUSES:
         raise HTTPException(status_code=422, detail="Invalid status")
     changed = {}
@@ -208,7 +236,6 @@ async def update_group(group_id: uuid.UUID, body: GroupUpdate,
         if v is not None and v != getattr(g, f):
             setattr(g, f, v)
             changed[f] = v
-    members = await _load_members(db, g.id)
     errors = await _propagate(db, members, changed) if changed else []
     if changed:
         await _log(db, user, "measure_group.update", g, changed)
@@ -220,10 +247,8 @@ async def update_group(group_id: uuid.UUID, body: GroupUpdate,
 async def resync_group(group_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Re-push the canonical fields to every member (divergence repair)."""
     require_writer(user)
-    g = await db.get(MeasureGroup, group_id)
-    if not g:
-        raise HTTPException(status_code=404, detail="Group not found")
-    members = await _load_members(db, g.id)
+    g, members = await _group_or_404(db, user, group_id)
+    _require_write_on(user, members)
     errors = await _propagate(db, members, {
         "status": g.status, "due_date": g.due_date, "responsible": g.responsible}, force=True)
     await _log(db, user, "measure_group.resync", g)
@@ -235,13 +260,16 @@ async def resync_group(group_id: uuid.UUID, user: User = Depends(get_current_use
 async def add_members(group_id: uuid.UUID, body: MemberAdd,
                       user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     require_writer(user)
-    g = await db.get(MeasureGroup, group_id)
-    if not g:
-        raise HTTPException(status_code=404, detail="Group not found")
-    ids = [uuid.UUID(r) for r in body.measure_ids]
+    g, current = await _group_or_404(db, user, group_id)
+    _require_write_on(user, current)              # steering the group, its members included
+    try:
+        ids = [uuid.UUID(r) for r in body.measure_ids]
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid measure id")
     members = (await db.execute(select(MeasureCache).where(MeasureCache.id.in_(ids)))).scalars().all()
     if len(members) != len(set(ids)):
         raise HTTPException(status_code=404, detail="Some measures were not found in the cache")
+    _require_write_on(user, members)
     taken = (await db.execute(
         select(MeasureGroupMember.measure_id).where(MeasureGroupMember.measure_id.in_(ids))
     )).scalars().all()
@@ -262,9 +290,7 @@ async def detach_member(group_id: uuid.UUID, measure_id: uuid.UUID,
                         user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Detach = the measure becomes standalone again, values untouched."""
     require_writer(user)
-    g = await db.get(MeasureGroup, group_id)
-    if not g:
-        raise HTTPException(status_code=404, detail="Group not found")
+    g, _members = await _group_or_404(db, user, group_id)
     link = (await db.execute(select(MeasureGroupMember).where(
         MeasureGroupMember.group_id == group_id,
         MeasureGroupMember.measure_id == measure_id))).scalar_one_or_none()
@@ -290,9 +316,7 @@ async def detach_member(group_id: uuid.UUID, measure_id: uuid.UUID,
 async def dissolve_group(group_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Dissolve: every member becomes standalone again, values untouched."""
     require_writer(user)
-    g = await db.get(MeasureGroup, group_id)
-    if not g:
-        raise HTTPException(status_code=404, detail="Group not found")
+    g, _members = await _group_or_404(db, user, group_id)
     await _log(db, user, "measure_group.dissolve", g)
     for link in (await db.execute(select(MeasureGroupMember).where(
             MeasureGroupMember.group_id == group_id))).scalars().all():
