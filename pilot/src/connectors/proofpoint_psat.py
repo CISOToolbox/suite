@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -60,7 +61,17 @@ _HTTP_TIMEOUT = 20.0
 _MAX_RETRIES_429 = 4
 _RETRY_BASE_WAIT = 3.0   # seconds, doubled each attempt
 _RETRY_MAX_WAIT = 30.0   # cap a single wait (never block the run for minutes)
-_INTERPAGE_DELAY = 0.6   # small pause between successive pages
+# PSAT answers its 429s with "Retry-After: 0": taken at its word, the four
+# retries left within 150 ms, all inside the same limit, and every daily sync
+# failed. Retry-After is therefore a floor, never a replacement for the
+# backoff: a wait is the larger of the two.
+# The whole fetch keeps within this budget: a run started from the admin
+# screen is an HTTP request behind the suite proxy (180 s). A wait that would
+# overrun it ends the fetch on the 429, reported as "rate limit reached".
+_FETCH_BUDGET = 150.0
+# Pause between successive pages: 0.6 s was enough for PSAT to refuse the
+# second page.
+_INTERPAGE_DELAY = 2.0
 
 
 # ---------- Configuration ------------------------------------------------- #
@@ -137,29 +148,34 @@ def _headers(api_key: str) -> dict[str, str]:
 
 def _retry_after_seconds(resp: httpx.Response) -> Optional[float]:
     """Parse a ``Retry-After`` header expressed in seconds. HTTP-date form is
-    ignored (returns None) — the caller falls back to exponential backoff."""
+    ignored (returns None). It is a floor for the backoff, see ``_get_page``."""
     raw = resp.headers.get("Retry-After", "").strip()
     if not raw:
         return None
     try:
-        return max(0.0, float(raw))
+        seconds = float(raw)
     except ValueError:
         return None
+    return seconds if seconds == seconds and seconds > 0 else None   # NaN, 0, negative: none
 
 
-async def _get_page(client: httpx.AsyncClient, url: str, params: dict) -> httpx.Response:
-    """GET one page, transparently retrying on HTTP 429. Honours ``Retry-After``
-    when present (capped), otherwise backs off exponentially. Returns the last
-    response (still 429) once retries are exhausted so the caller can
+async def _get_page(client: httpx.AsyncClient, url: str, params: dict,
+                    deadline: Optional[float] = None) -> httpx.Response:
+    """GET one page, transparently retrying on HTTP 429: waits 3, 6, 12 then
+    24 s, longer if ``Retry-After`` asks for it, 30 s at most. Returns the
+    last response (still 429) once retries are exhausted, or as soon as a
+    wait would pass ``deadline`` (``time.monotonic()``), so the caller can
     ``raise_for_status`` and surface a clean error."""
     resp = await client.get(url, params=params)
     for attempt in range(_MAX_RETRIES_429):
         if resp.status_code != 429:
             return resp
-        wait = _retry_after_seconds(resp)
-        if wait is None:
-            wait = _RETRY_BASE_WAIT * (2 ** attempt)
-        wait = min(wait, _RETRY_MAX_WAIT)
+        wait = min(max(_retry_after_seconds(resp) or 0.0, _RETRY_BASE_WAIT * (2 ** attempt)),
+                   _RETRY_MAX_WAIT)
+        if deadline is not None and time.monotonic() + wait > deadline:
+            logger.warning("PSAT 429 (rate-limited) — no retry, the run would overrun its %.0fs budget",
+                           _FETCH_BUDGET)
+            return resp
         logger.warning(
             "PSAT 429 (rate-limited) — retry %d/%d in %.1fs", attempt + 1, _MAX_RETRIES_429, wait
         )
@@ -180,13 +196,14 @@ async def _fetch_all(endpoint: str, cfg: dict, params: Optional[dict] = None,
     out: list[dict] = []
     base_params = dict(params or {})
     base_params["page[size]"] = _PAGE_SIZE
+    deadline = time.monotonic() + _FETCH_BUDGET
     async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT, headers=_headers(cfg["api_key"])) as client:
         for page in range(1, _MAX_PAGES + 1):
             p = dict(base_params)
             p["page[number]"] = page
             if page > 1:
                 await asyncio.sleep(_INTERPAGE_DELAY)  # stay polite between pages
-            resp = await _get_page(client, url, p)
+            resp = await _get_page(client, url, p, deadline)
             resp.raise_for_status()
             body = resp.json()
             data = body.get("data") if isinstance(body, dict) else None
@@ -1010,7 +1027,9 @@ async def run_sync(db: AsyncSession) -> dict[str, Any]:
             _build_assignments(users, excluded, effective, today), db)
     except Exception as e:  # noqa: BLE001 — the export lags, the KPIs must not
         await db.rollback()
-        logger.warning("PSAT: per-user snapshot not stored: %s", e)
+        # The type only: a database error quotes the refused row, and the
+        # rows here are people (addresses, names).
+        logger.warning("PSAT: per-user snapshot not stored (%s)", type(e).__name__)
         assignments = "error"
 
     # (3) KPIs — one completion KPI per tracked campaign (+ daily snapshot).
@@ -1036,5 +1055,19 @@ async def run_sync(db: AsyncSession) -> dict[str, Any]:
         "tracked_campaigns": effective,
         "mandatory_campaigns": cfg["mandatory_campaigns"],
     }
-    logger.info("PSAT run: %s", summary)
+    logger.info("PSAT run: %s", _log_summary(summary))
     return summary
+
+
+def _log_summary(summary: dict[str, Any]) -> dict[str, Any]:
+    """The run summary as logged: counts only. The unmatched addresses and
+    the campaign names are the client's data, and personal data for the
+    former: they stay in the run result the admin screen shows, out of the
+    server logs."""
+    access = summary.get("access_result") or {}
+    logged = {k: v for k, v in summary.items()
+              if k not in ("access_result", "tracked_campaigns", "mandatory_campaigns", "campaign_filter")}
+    logged["access_result"] = {k: v for k, v in access.items() if k != "unmatched_emails"}
+    logged["tracked_campaigns"] = len(summary.get("tracked_campaigns") or [])
+    logged["mandatory_campaigns"] = len(summary.get("mandatory_campaigns") or [])
+    return logged

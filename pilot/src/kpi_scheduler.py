@@ -275,8 +275,10 @@ async def _compute_loop() -> None:
             from src.connectors import proofpoint_psat as _psat
             async with async_session() as db:
                 await _psat.run_sync(db)
-        except Exception:  # pragma: no cover
-            logger.exception("PSAT awareness sync crashed")
+        except Exception as e:  # pragma: no cover
+            # The type only: a database error quotes its parameters, here the
+            # client's campaigns and people.
+            logger.error("PSAT awareness sync crashed (%s)", type(e).__name__)
         await asyncio.sleep(_INTERVAL_SECONDS)
 
 
