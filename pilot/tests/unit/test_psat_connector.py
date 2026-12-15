@@ -10,6 +10,7 @@ No DB / no HTTP — exercises the parsing + filtering invariants:
 """
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from src.connectors.proofpoint_psat import (
@@ -274,7 +275,7 @@ async def _fetch_with(monkeypatch, bodies, max_pages=3):
 
     pages = iter(bodies)
 
-    async def _fake_page(client, url, params):
+    async def _fake_page(client, url, params, deadline=None):
         return _Page(next(pages))
 
     monkeypatch.setattr(psat, "_get_page", _fake_page)
@@ -351,3 +352,195 @@ async def test_run_sync_tells_access_whether_the_payload_is_complete(monkeypatch
     out = await psat.run_sync(None)
     assert out["ok"] is True
     assert sent == {"complete": not truncated}
+
+
+async def test_a_snapshot_error_is_logged_without_the_row(monkeypatch, caplog):
+    """A database error quotes the refused row: the log keeps its type only."""
+    from src.connectors import proofpoint_psat as psat
+
+    async def _cfg(db):
+        return {"api_key": "k", "region": "us", "mandatory_campaigns": [],
+                "campaign_filter": "", "tracked_campaigns": ["Phishing"]}
+
+    async def _fetch(endpoint, cfg, params=None, status=None):
+        return []
+
+    async def _none(*a, **k):
+        return 0
+
+    async def _refused(*a, **k):
+        raise ValueError("duplicate key (email)=(ada@medsecure.example)")
+
+    class _Db:
+        async def rollback(self):
+            pass
+
+    monkeypatch.setattr(psat, "get_config", _cfg)
+    monkeypatch.setattr(psat, "_fetch_all", _fetch)
+    monkeypatch.setattr(psat, "_live_campaigns", lambda cfg, meta, today: (["Phishing"], ""))
+    monkeypatch.setattr(psat, "_parse_training", lambda records, effective, excluded: {})
+    monkeypatch.setattr(psat, "_build_access_payload", lambda users, cfg, today: [])
+    monkeypatch.setattr(psat, "_build_reporting", lambda *a: {
+        "overall_completion_pct": 0, "overdue_total": 0, "campaigns": []})
+    monkeypatch.setattr(psat, "_build_assignments", lambda *a: [])
+    for name in ("_store_detail", "_sync_kpis", "_sync_measures"):
+        monkeypatch.setattr(psat, name, _none)
+    monkeypatch.setattr(psat, "_store_assignments", _refused)
+
+    with caplog.at_level("INFO", logger=psat.logger.name):
+        out = await psat.run_sync(_Db())
+    assert out["assignments_stored"] == "error"
+    assert "per-user snapshot not stored (ValueError)" in caplog.text
+    assert "medsecure" not in caplog.text.lower()
+
+
+
+# ── BUG-177: PSAT's "Retry-After: 0", the fetch budget and the logs ──
+
+class _Resp:
+    def __init__(self, status, retry_after=None, body=None):
+        self.status_code = status
+        self.headers = {"Retry-After": retry_after} if retry_after is not None else {}
+        self._body = body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise httpx.HTTPStatusError("429", request=None, response=self)
+
+    def json(self):
+        return self._body
+
+
+async def _waits_for(monkeypatch, replies, deadline=None, now=0.0):
+    """The waits _get_page takes over ``replies``, and its final status."""
+    from src.connectors import proofpoint_psat as psat
+    replies = iter(replies)
+    waits: list[float] = []
+
+    class _Client:
+        async def get(self, url, params=None):
+            return next(replies)
+
+    async def _sleep(seconds):
+        waits.append(seconds)
+    monkeypatch.setattr(psat.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(psat.time, "monotonic", lambda: now + sum(waits))
+    resp = await psat._get_page(_Client(), "https://psat/training", {}, deadline)
+    return waits, resp.status_code
+
+
+@pytest.mark.parametrize("retry_after, waits", [
+    # PSAT's answer: no instruction, the backoff applies.
+    ("0", [3.0, 6.0, 12.0]),
+    (None, [3.0, 6.0, 12.0]),
+    # Retry-After is a floor, never a replacement: "1" waits as long as "0".
+    ("1", [3.0, 6.0, 12.0]),
+    ("20", [20.0, 20.0, 20.0]),
+    ("600", [30.0, 30.0, 30.0]),
+    ("Wed, 21 Oct 2026 07:28:00 GMT", [3.0, 6.0, 12.0]),
+])
+async def test_a_429_backs_off_retry_after_being_a_floor(monkeypatch, retry_after, waits):
+    replies = [_Resp(429, retry_after)] * 3 + [_Resp(200)]
+    assert await _waits_for(monkeypatch, replies) == (waits, 200)
+
+
+async def test_retries_run_out_on_the_429(monkeypatch):
+    assert await _waits_for(monkeypatch, [_Resp(429, "0")] * 5) == ([3.0, 6.0, 12.0, 24.0], 429)
+
+
+async def test_a_wait_past_the_budget_ends_the_fetch_on_the_429(monkeypatch):
+    """A run started from the admin screen waits behind a 180 s proxy: no
+    wait may carry the fetch past its budget."""
+    waits, status = await _waits_for(monkeypatch, [_Resp(429, "0")] * 5, deadline=10.0)
+    assert (waits, status) == ([3.0, 6.0], 429)
+
+
+async def test_the_whole_fetch_keeps_within_the_budget(monkeypatch):
+    """Every page refused, PSAT never relenting: the fetch gives up before
+    the proxy does, with the 429 the run reports as a rate limit."""
+    from src.connectors import proofpoint_psat as psat
+    clock = {"now": 0.0}
+
+    async def _sleep(seconds):
+        clock["now"] += seconds
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, params=None):
+            clock["now"] += 1.0          # a request takes a second
+            if params["page[number]"] == 1:
+                return _Resp(200, body={"data": [1, 2]})
+            return _Resp(429, "0")
+
+    monkeypatch.setattr(psat.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(psat.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(psat.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(psat, "_PAGE_SIZE", 2)
+    with pytest.raises(httpx.HTTPStatusError):
+        await psat._fetch_all("/training", {"region": "eu", "api_key": "k"})
+    assert clock["now"] <= psat._FETCH_BUDGET + psat._HTTP_TIMEOUT < 180
+
+
+async def test_pages_are_two_seconds_apart(monkeypatch):
+    from src.connectors import proofpoint_psat as psat
+    sleeps: list[float] = []
+    pages = iter([{"data": [1, 2]}, {"data": [3]}])
+
+    async def _sleep(seconds):
+        sleeps.append(seconds)
+
+    async def _fake_page(client, url, params, deadline=None):
+        return _Resp(200, body=next(pages))
+
+    monkeypatch.setattr(psat.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(psat, "_get_page", _fake_page)
+    monkeypatch.setattr(psat, "_PAGE_SIZE", 2)
+    rows = await psat._fetch_all("/training", {"region": "eu", "api_key": "k"})
+    assert rows == [1, 2, 3] and sleeps == [2.0]
+
+
+async def test_the_run_log_carries_no_address_nor_campaign_name(monkeypatch, caplog):
+    """The run log keeps counts; the addresses and the campaigns stay in the
+    result the admin screen shows."""
+    from src.connectors import proofpoint_psat as psat
+
+    async def _cfg(db):
+        return {"api_key": "k", "region": "eu", "mandatory_campaigns": [],
+                "campaign_filter": "MedSecure", "tracked_campaigns": []}
+
+    async def _fetch(endpoint, cfg, params=None, status=None):
+        return []
+
+    async def _push(db, payload, complete):
+        return {"ok": True, "matched": 0, "unmatched": 1, "unmatched_emails": ["ada@medsecure.example"]}
+
+    async def _none(*a, **k):
+        return 0
+
+    monkeypatch.setattr(psat, "get_config", _cfg)
+    monkeypatch.setattr(psat, "_fetch_all", _fetch)
+    monkeypatch.setattr(psat, "_live_campaigns", lambda cfg, meta, today: (["MedSecure - Phishing"], ""))
+    monkeypatch.setattr(psat, "_parse_training", lambda records, effective, excluded: {})
+    monkeypatch.setattr(psat, "_build_access_payload",
+                        lambda users, cfg, today: [{"email": "ada@medsecure.example", "trainings": []}])
+    monkeypatch.setattr(psat, "_push_access", _push)
+    monkeypatch.setattr(psat, "_build_reporting", lambda *a: {
+        "overall_completion_pct": 0, "overdue_total": 0, "campaigns": []})
+    monkeypatch.setattr(psat, "_build_assignments", lambda *a: [])
+    for name in ("_store_detail", "_store_assignments", "_sync_kpis", "_sync_measures"):
+        monkeypatch.setattr(psat, name, _none)
+
+    with caplog.at_level("INFO", logger=psat.logger.name):
+        out = await psat.run_sync(None)
+    assert "PSAT run:" in caplog.text and "'unmatched': 1" in caplog.text
+    assert "medsecure" not in caplog.text.lower()
+    assert out["access_result"]["unmatched_emails"] == ["ada@medsecure.example"]
+    assert out["tracked_campaigns"] == ["MedSecure - Phishing"]
