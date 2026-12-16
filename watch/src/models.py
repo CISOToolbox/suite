@@ -132,8 +132,46 @@ class Scope(Base):
                            server_default=text("''"), nullable=False)
     threat_search_window_days = Column(Integer, default=7,
                                        server_default=text("7"), nullable=False)
+    # Migration 016: the kind of watch, chosen at creation and fixed after:
+    #   "vuln"       — technologies listed by hand, vulnerability digest;
+    #   "threat"     — threat brief written from threat_prompt;
+    #   "contextual" — a Markdown description of the environment
+    #                  (vuln_context): the AI derives the technologies to
+    #                  watch from it, then judges each matched alert in it.
+    kind = Column(String(20), default="vuln",
+                  server_default=text("'vuln'"), nullable=False)
+    vuln_context = Column(Text, default="",
+                          server_default=text("''"), nullable=False)
+    # sha256 of the vuln_context the technologies were last derived from:
+    # differs from the current context while they are out of date.
+    context_extracted_hash = Column(String(64), default="",
+                                    server_default=text("''"), nullable=False)
+    # The extraction runs in the background (a reasoning model may think for
+    # minutes): when it started, if it is running, and why the last one
+    # failed ("" once it succeeded).
+    context_extraction_started_at = Column(DateTime(timezone=True), nullable=True)
+    context_extraction_error = Column(Text, default="",
+                                      server_default=text("''"), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ScopeFinding(Base):
+    """A fact about the environment of a contextual watch, established while
+    triaging an alert (migration 019). Read by the analysis of the alerts as
+    part of the context, not by the extraction of the technologies."""
+    __tablename__ = "scope_findings"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    scope_id = Column(UUID(as_uuid=True), ForeignKey("scopes.id", ondelete="CASCADE"),
+                      nullable=False, index=True)
+    # The alert it was written for; NULL once that alert is gone.
+    alert_id = Column(UUID(as_uuid=True), ForeignKey("alerts.id", ondelete="SET NULL"), nullable=True)
+    created_by_email = Column(String(320), nullable=False, default="", server_default=text("''"))
+    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    # Last: the attribute shadows sqlalchemy.text in the class body.
+    text = Column(Text, nullable=False)
 
 
 class ScopeRecipient(Base):
@@ -188,6 +226,11 @@ class WatchTarget(Base):
     version_constraint = Column(String(100), default="", server_default="")
     notes = Column(Text, default="", server_default="")
     enabled = Column(Boolean, default=True, server_default=text("true"))
+    # "manual" (added or edited by hand: the extraction of a contextual watch
+    # leaves it alone), "extracted" (derived from the context, replaced by the
+    # next extraction) or "excluded" (removed by hand from a contextual watch:
+    # kept disabled so the extraction does not bring it back).
+    origin = Column(String(10), nullable=False, default="manual", server_default=text("'manual'"))
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
@@ -303,6 +346,14 @@ class AlertStatus(Base):
     )
     status = Column(String(20), nullable=False, default="new", server_default="'new'")
     note = Column(Text, default="", server_default="")
+    # Migration 018: the contextual watch whose analysis dismissed the alert
+    # for this user automatically (src/context_triage.py); NULL for a status
+    # the user set.
+    auto_closed_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("scopes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     updated_at = Column(DateTime(timezone=True), nullable=False,
                         default=lambda: datetime.now(timezone.utc))
 
@@ -387,6 +438,14 @@ class AlertAnalysis(Base):
         UUID(as_uuid=True),
         ForeignKey("alerts.id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    # Migration 016: set for a contextual analysis, which judges the alert
+    # in this scope's context; NULL for the generic analysis.
+    scope_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("scopes.id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
     content_hash = Column(String(64), nullable=False)

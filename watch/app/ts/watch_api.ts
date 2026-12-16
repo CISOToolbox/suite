@@ -35,6 +35,8 @@ var WatchAPI: WatchApiType = (function() {
         createScope:   function(data: Record<string, unknown>)          { return _fetch("/scopes", { method: "POST", body: data }); },
         getScope:      function(id: string)            { return _fetch("/scopes/" + encodeURIComponent(id)); },
         updateScope:   function(id: string, data: Record<string, unknown>)      { return _fetch("/scopes/" + encodeURIComponent(id), { method: "PATCH", body: data }); },
+        // Contextual watch: derive its technologies from its context.
+        extractProducts: function(id: string) { return _fetch("/scopes/" + encodeURIComponent(id) + "/extract-products", { method: "POST", body: {} }); },
         deleteScope:   function(id: string)            { return _fetch("/scopes/" + encodeURIComponent(id), { method: "DELETE" }); },
         addRecipient:  function(id: string, data: { email: string; name?: string })      { return _fetch("/scopes/" + encodeURIComponent(id) + "/recipients", { method: "POST", body: data }); },
         removeRecipient: function(id: string, email: string)   { return _fetch("/scopes/" + encodeURIComponent(id) + "/recipients/" + encodeURIComponent(email), { method: "DELETE" }); },
@@ -44,6 +46,17 @@ var WatchAPI: WatchApiType = (function() {
         createTarget:  function(scopeId: string, data: Record<string, unknown>)         { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/targets", { method: "POST", body: data }); },
         updateTarget:  function(scopeId: string, tid: string, data: Record<string, unknown>)    { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/targets/" + encodeURIComponent(tid), { method: "PATCH", body: data }); },
         deleteTarget:  function(scopeId: string, tid: string)          { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/targets/" + encodeURIComponent(tid), { method: "DELETE" }); },
+        restoreTarget: function(scopeId: string, tid: string)          { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/targets/" + encodeURIComponent(tid) + "/restore", { method: "POST" }); },
+        // Findings of a contextual watch (facts established while triaging).
+        listFindings:  function(scopeId: string) { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/findings"); },
+        createFinding: function(scopeId: string, data: { text: string; alert_id?: string }) { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/findings", { method: "POST", body: data }); },
+        updateFinding: function(scopeId: string, fid: string, data: { text: string }) { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/findings/" + encodeURIComponent(fid), { method: "PATCH", body: data }); },
+        deleteFinding: function(scopeId: string, fid: string) { return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/findings/" + encodeURIComponent(fid), { method: "DELETE" }); },
+        // The finding the AI reads in a triage note, in the user's language; saves nothing.
+        proposeFinding: function(scopeId: string, data: { alert_id: string; note: string }) {
+            var lang = (typeof _locale !== "undefined" && String(_locale).indexOf("fr") === 0) ? "fr" : "en";
+            return _fetch("/scopes/" + encodeURIComponent(scopeId) + "/findings/propose", { method: "POST", body: { alert_id: data.alert_id, note: data.note, language: lang } });
+        },
 
         // ── Phase 3: alerts + feeds ─────────────────────────────
         listAlerts:    function(params?: Record<string, string | number | boolean | null | undefined>) {
@@ -59,17 +72,23 @@ var WatchAPI: WatchApiType = (function() {
             return _fetch("/alerts" + qs);
         },
         getAlert:      function(id: string) { return _fetch("/alerts/" + encodeURIComponent(id)); },
-        setAlertStatus: function(id: string, data: { status: string; note?: string }) { return _fetch("/alerts/" + encodeURIComponent(id) + "/status", { method: "PATCH", body: data }); },
+        setAlertStatus: function(id: string, data: { status: string; note?: string; from_analysis?: boolean; analysis_scope_id?: string }) { return _fetch("/alerts/" + encodeURIComponent(id) + "/status", { method: "PATCH", body: data }); },
         bulkSetAlertStatus: function(data: { ids: string[]; status: string }) { return _fetch("/alerts/bulk-status", { method: "POST", body: data }); },
-        getAlertAnalysis: function(id: string) {
+        // `scopeId`: the contextual analysis of the alert in that scope;
+        // without it, the generic analysis.
+        getAlertAnalysis: function(id: string, scopeId?: string) {
             // Pass the active i18n locale so the backend prefers a cached
             // row in the user's language (falls back to any cached row).
             var lang = (typeof _locale !== "undefined") ? _locale : "en";
-            return _fetch("/alerts/" + encodeURIComponent(id) + "/analysis?language=" + encodeURIComponent(lang));
+            return _fetch("/alerts/" + encodeURIComponent(id) + "/analysis?language=" + encodeURIComponent(lang)
+                + (scopeId ? "&scope_id=" + encodeURIComponent(scopeId) : ""));
         },
-        analyzeAlert:   function(id: string) {
+        // `force`: produce a new analysis instead of returning the cached one.
+        analyzeAlert:   function(id: string, scopeId?: string, force?: boolean) {
             var lang = (typeof _locale !== "undefined") ? _locale : "en";
-            return _fetch("/alerts/" + encodeURIComponent(id) + "/analyze?language=" + encodeURIComponent(lang), { method: "POST", body: {} });
+            return _fetch("/alerts/" + encodeURIComponent(id) + "/analyze?language=" + encodeURIComponent(lang)
+                + (scopeId ? "&scope_id=" + encodeURIComponent(scopeId) : "")
+                + (force ? "&force=true" : ""), { method: "POST", body: {} });
         },
         getAlertSbomImpact: function(id: string) { return _fetch("/alerts/" + encodeURIComponent(id) + "/sbom-impact"); },
         listFeeds:     function() { return _fetch("/feeds"); },

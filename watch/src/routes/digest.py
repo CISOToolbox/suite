@@ -67,6 +67,18 @@ class DigestSendResponse(BaseModel):
     recipients: list[str]
 
 
+async def _cached_contextual_analyses(db: AsyncSession, scope, groups) -> dict:
+    if (getattr(scope, "kind", None) or "vuln") != "contextual" or not groups:
+        return {}
+    from src.analysis import cached_contextual
+    out = {}
+    for g in groups:
+        row = await cached_contextual(db, g.primary, scope, _DIGEST_LANGUAGE)
+        if row is not None:
+            out[g.primary.id] = row
+    return out
+
+
 @router.get("/preview", response_class=HTMLResponse)
 async def preview_digest(
     scope_id: Optional[uuid.UUID] = None,
@@ -82,7 +94,8 @@ async def preview_digest(
         return HTMLResponse("<p>No scopes — nothing to preview.</p>")
     # The threat brief is the LLM part: without AI access the preview still
     # renders, without it.
-    wants_brief = [s for s in scopes if (getattr(s, "threat_prompt", "") or "").strip()]
+    wants_brief = [s for s in scopes if (getattr(s, "kind", None) or "vuln") == "threat"
+                   and (getattr(s, "threat_prompt", "") or "").strip()]
     skipped: dict[uuid.UUID, str] = {}
     with_brief = wants_brief
     if wants_brief:
@@ -120,12 +133,16 @@ async def preview_digest(
         # Preview skips LLM analyses on vuln cards (expensive, on-demand);
         # render_html falls back to the raw advisory summary when a group
         # has no entry.
+        # A contextual watch shows the verdicts already produced (cached
+        # only: the preview never pays for an analysis), sorted as sent.
+        analyses = await _cached_contextual_analyses(db, scope, groups)
         parts.append(render_html(
-            scope.name, groups, {},
+            scope.name, groups, analyses,
             threat_brief_html=brief_html,
             threat_citations=citations,
             user_name=(user.name or "") if user else "", since=since,
             language=_DIGEST_LANGUAGE, threat_skipped=skipped.get(scope.id, ""),
+            kind=getattr(scope, "kind", None) or "vuln",
         ))
     return HTMLResponse("<hr/>".join(parts))
 

@@ -40,6 +40,7 @@ from src.auth import (
 )
 from src.auth_routes_common import _ALLOWED_EMAIL_DOMAINS
 from src.database import get_db
+from src.context_extraction import extraction_running, products_stale, start_extraction
 from src.models import Scope, ScopeRecipient, User
 from src.scope_access import managed_clause, manages, visible as _scope_visible
 from src.schemas import (
@@ -111,12 +112,26 @@ def _scope_to_response(scope: Scope, owner_email: str, recipients: list[ScopeRec
         threat_digest_timezone=getattr(scope, "threat_digest_timezone", None) or "Europe/Paris",
         threat_prompt=getattr(scope, "threat_prompt", "") or "",
         threat_search_window_days=int(getattr(scope, "threat_search_window_days", 7) or 7),
+        kind=getattr(scope, "kind", None) or "vuln",
+        vuln_context=getattr(scope, "vuln_context", "") or "",
+        context_products_stale=products_stale(scope),
+        context_extracting=extraction_running(scope),
+        context_extraction_error=getattr(scope, "context_extraction_error", "") or "",
         created_at=scope.created_at,
         updated_at=scope.updated_at,
         recipients=[ScopeRecipientResponse.model_validate(rcp) for rcp in recipients],
         # Owner rights, which an administrator holds on an ownerless scope.
         is_owner=manages(scope, user),
     )
+
+
+def _check_kind_fields(kind: str, threat_prompt: str | None, vuln_context: str | None) -> None:
+    """A threat prompt belongs to a threat watch, a context to a contextual
+    watch: either set on another kind of watch is refused."""
+    if (threat_prompt or "").strip() and kind != "threat":
+        raise HTTPException(status_code=422, detail="only a threat watch has a threat prompt")
+    if (vuln_context or "").strip() and kind != "contextual":
+        raise HTTPException(status_code=422, detail="only a contextual watch has a context")
 
 
 # ── Routes ───────────────────────────────────────────────────────
@@ -161,7 +176,10 @@ async def create_scope(body: ScopeCreate, request: Request, user: Optional[User]
     # NULL by the deletion of that owner's account), so this is one of the
     # rare routes that needs an actual identity.
     owner = require_identity(user)
-    if (body.threat_prompt or "").strip():
+    _check_kind_fields(body.kind, body.threat_prompt, body.vuln_context)
+    if body.kind == "contextual" and not (body.vuln_context or "").strip():
+        raise HTTPException(status_code=422, detail="a contextual watch needs a context")
+    if (body.threat_prompt or "").strip() or (body.vuln_context or "").strip():
         _check_ai_access(user)
     now = datetime.now(timezone.utc)
     s = Scope(
@@ -185,6 +203,8 @@ async def create_scope(body: ScopeCreate, request: Request, user: Optional[User]
         threat_digest_timezone=(body.threat_digest_timezone or "Europe/Paris").strip(),
         threat_prompt=(body.threat_prompt or "").strip(),
         threat_search_window_days=int(body.threat_search_window_days or 7),
+        kind=body.kind,
+        vuln_context=(body.vuln_context or "").strip(),
         created_at=now,
         updated_at=now,
     )
@@ -217,6 +237,7 @@ async def update_scope(scope_id: uuid.UUID, body: ScopeUpdate, request: Request,
     # user is None => auth disabled => admin: the owner-only gate does not apply.
     if not manages(scope, user):
         raise HTTPException(status_code=403, detail="only the owner can edit this scope")
+    _check_kind_fields(scope.kind or "vuln", body.threat_prompt, body.vuln_context)
     if body.name is not None:
         scope.name = body.name.strip()
     if body.description is not None:
@@ -259,12 +280,44 @@ async def update_scope(scope_id: uuid.UUID, body: ScopeUpdate, request: Request,
         scope.threat_prompt = prompt
     if body.threat_search_window_days is not None:
         scope.threat_search_window_days = int(body.threat_search_window_days)
+    if body.vuln_context is not None:
+        context = body.vuln_context.strip()
+        # Its technologies derive from it: a contextual watch keeps one.
+        if not context and scope.kind == "contextual":
+            raise HTTPException(status_code=422, detail="a contextual watch needs a context")
+        if context and context != (scope.vuln_context or ""):
+            _check_ai_access(user)
+        scope.vuln_context = context
     scope.updated_at = datetime.now(timezone.utc)
     await db.commit()
     await db.refresh(scope)
     recipients = await _load_recipients(db, scope.id)
     await log_action(db, user, request, "scope.update", target=scope.name, details=str(scope.id))
     await db.commit()
+    owner_email = user.email if (user is not None and scope.owner_id == user.id) else await _owner_email(db, scope.owner_id)
+    return _scope_to_response(scope, owner_email, recipients, user)
+
+
+@router.post("/{scope_id}/extract-products", response_model=ScopeResponse, status_code=202)
+async def extract_products(scope_id: uuid.UUID, request: Request, user: Optional[User] = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Contextual watch: start deriving its technologies from its context,
+    replacing the previous ones, in the background. The scope says when it
+    is done (``context_extracting``) and why it failed, if it did
+    (``context_extraction_error``)."""
+    require_edit_role(user)
+    scope = (await db.execute(select(Scope).where(Scope.id == scope_id))).scalar_one_or_none()
+    if not scope:
+        raise HTTPException(status_code=404, detail="scope not found")
+    if not manages(scope, user):
+        raise HTTPException(status_code=403, detail="only the owner can edit this scope")
+    if scope.kind != "contextual" or not (scope.vuln_context or "").strip():
+        raise HTTPException(status_code=422, detail="only a contextual watch with a context has products to extract")
+    _check_ai_access(user)
+    await start_extraction(db, scope)
+    await log_action(db, user, request, "scope.extract_products", target=scope.name,
+                     details={"scope_id": str(scope.id)})
+    await db.commit()
+    recipients = await _load_recipients(db, scope.id)
     owner_email = user.email if (user is not None and scope.owner_id == user.id) else await _owner_email(db, scope.owner_id)
     return _scope_to_response(scope, owner_email, recipients, user)
 

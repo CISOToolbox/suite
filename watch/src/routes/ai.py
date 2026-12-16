@@ -25,6 +25,7 @@ async def call_llm_text(
     provider: str | None = None,
     model: str | None = None,
     max_tokens: int = 4096,
+    timeout: float = 170.0,
 ) -> str:
     """Server-initiated LLM call (phase-4 analysis): the module's configured
     provider and model unless given, without the per-user rate limit nor the
@@ -33,4 +34,4 @@ async def call_llm_text(
         rp, rm = await _runtime_provider_model(db)
         provider = provider or rp
         model = model or rm
-    return await call_llm(db, system, user_prompt, provider, model, max_tokens=max_tokens)
+    return await call_llm(db, system, user_prompt, provider, model, max_tokens=max_tokens, timeout=timeout)

@@ -102,7 +102,7 @@ app.add_middleware(
 
 # Standard suite routers (mandatory). Module-specific routers (scopes,
 # targets, alerts, digest…) are added in later phases.
-from src.routes import auth, users, ai, audit, scopes, targets, alerts, digest, dashboard
+from src.routes import auth, users, ai, audit, scopes, targets, findings, alerts, digest, dashboard
 from src.version_common import version_payload
 
 app.include_router(auth.router)
@@ -111,6 +111,7 @@ app.include_router(ai.router)
 app.include_router(audit.router)
 app.include_router(scopes.router)
 app.include_router(targets.router)
+app.include_router(findings.router)
 app.include_router(alerts.router)
 app.include_router(digest.router)
 app.include_router(dashboard.router)
@@ -171,6 +172,9 @@ async def on_startup():
     from src.scheduler import start_scheduler
     start_scheduler()
     logger.info("Scheduler started (phase 3 — feed ingestion active)")
+    # Contextual watches judge their alerts in the background.
+    from src import context_triage
+    context_triage.start()
 
 
 app.mount("/", StaticFiles(directory="app", html=True), name="static")

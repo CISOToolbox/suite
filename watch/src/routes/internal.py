@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.proxy_common import apply_proxy, check_proxy_url
 from src.database import async_session, get_db
-from src.models import Alert, AlertMatch, AppSettings, Scope, User, WatchTarget
+from src.models import Alert, AlertMatch, AppSettings, Scope, ScopeFinding, User, WatchTarget
 from src.settings_crypto import decrypt_setting, encrypt_setting_or_plain
 
 logger = logging.getLogger("watch.internal")
@@ -393,6 +393,7 @@ async def set_smtp(request: Request, db: AsyncSession = Depends(get_db)):
 # ═══════════════════════════════════════════════════════════════
 
 from src.backup_common import coerce as _bk_coerce, row_dict as _bk_row
+from src.scope_kinds import settle_legacy_scopes, settle_legacy_targets
 from src.models import (
     AlertAnalysis as _BkAnalysis,
     AlertStatus as _BkStatus,
@@ -425,6 +426,7 @@ async def internal_export_item(item_id: str, request: Request, db: AsyncSession 
     scopes = (await db.execute(select(Scope))).scalars().all()
     recipients = (await db.execute(select(_BkRecipient))).scalars().all()
     targets = (await db.execute(select(WatchTarget))).scalars().all()
+    findings = (await db.execute(select(ScopeFinding))).scalars().all()
     alerts = (await db.execute(select(Alert))).scalars().all()
     matches = (await db.execute(select(AlertMatch))).scalars().all()
     statuses = (await db.execute(select(_BkStatus))).scalars().all()
@@ -444,6 +446,7 @@ async def internal_export_item(item_id: str, request: Request, db: AsyncSession 
             "scopes": [_bk_row(s) for s in scopes],
             "scope_recipients": [_bk_row(r) for r in recipients],
             "watch_targets": [_bk_row(t) for t in targets],
+            "scope_findings": [_bk_row(f) for f in findings],
             "alerts": [_bk_row(a) for a in alerts],
             "alert_matches": [_bk_row(m) for m in matches],
             "alert_statuses": [_bk_row(s) for s in statuses],
@@ -475,6 +478,7 @@ async def internal_restore_item(item_id: str, request: Request, db: AsyncSession
     await db.execute(_delete(_BkDigest))
     await db.execute(_delete(Alert))
     await db.execute(_delete(WatchTarget))
+    await db.execute(_delete(ScopeFinding))
     await db.execute(_delete(_BkRecipient))
     await db.execute(_delete(Scope))
     for s in data.get("app_settings") or []:
@@ -482,16 +486,22 @@ async def internal_restore_item(item_id: str, request: Request, db: AsyncSession
         if k and not k.startswith(("ai_", "proxy.")):
             await db.execute(_delete(AppSettings).where(AppSettings.key == k))
 
-    for row in data.get("scopes") or []:
+    # A backup from before the kinds of watch: give each scope its kind, as
+    # migration 016 does (src/scope_kinds.py).
+    scope_rows, recipient_rows = settle_legacy_scopes(
+        data.get("scopes") or [], data.get("watch_targets") or [], data.get("scope_recipients") or [])
+    for row in scope_rows:
         db.add(Scope(**_bk_coerce(Scope, row, dropped)))
     await db.flush()
-    for row in data.get("scope_recipients") or []:
+    for row in recipient_rows:
         db.add(_BkRecipient(**_bk_coerce(_BkRecipient, row, dropped)))
-    for row in data.get("watch_targets") or []:
+    for row in settle_legacy_targets(scope_rows, data.get("watch_targets") or []):
         db.add(WatchTarget(**_bk_coerce(WatchTarget, row, dropped)))
     for row in data.get("alerts") or []:
         db.add(Alert(**_bk_coerce(Alert, row, dropped)))
     await db.flush()
+    for row in data.get("scope_findings") or []:
+        db.add(ScopeFinding(**_bk_coerce(ScopeFinding, row, dropped)))
     for row in data.get("alert_matches") or []:
         db.add(AlertMatch(**_bk_coerce(AlertMatch, row, dropped)))
     for row in data.get("alert_statuses") or []:

@@ -3,9 +3,9 @@
 // cisotoolbox.js). tests/test_dispatch_allowlist.py fails on a missing one.
 _ctDeclareHandlers([
     "_closeModal", "_logout", "_toggleSidebarMobile", "_watchAlertsBulkSetStatus",
-    "_watchAlertsBulkToggle", "_watchAlertsBulkToggleAll", "addRecipientToScope", "addTargetToScope",
-    "confirmDeleteScope", "forceSendDigest", "onAlertSearch", "onRecipientInputChange",
-    "openAlertDetail", "openDigestBody", "openDigestPreview", "openScopeCreate", "openScopeDetails",
-    "removeRecipientFromScope", "removeTargetFromScope", "runAlertAnalysis", "runFeedNow", "saveScope",
-    "selectPanel", "setAlertFilter", "setAlertKev", "toggleTargetEnabled"
+    "_watchAlertsBulkToggle", "_watchAlertsBulkToggleAll", "addFinding", "addRecipientToScope", "addTargetToScope",
+    "cancelEditTarget", "confirmCloseWithJustification", "confirmDeleteScope", "deleteFinding", "editFinding", "extractContextProducts", "forceSendDigest", "importContextFile", "onAlertSearch", "onRecipientInputChange",
+    "openAlertDetail", "openCloseWithJustification", "openDigestBody", "openDigestPreview", "openScopeCreate", "openScopeCreateKind", "openScopeDetails",
+    "removeRecipientFromScope", "removeTargetFromScope", "restoreTarget", "runAlertAnalysis", "runContextAnalysis", "runFeedNow", "saveFinding", "saveScope",
+    "selectPanel", "setAlertFilter", "setAlertKev", "startEditTarget", "toggleTargetEnabled"
 ]);

@@ -37,6 +37,14 @@ interface WatchScope {
     threat_digest_timezone?: string;
     threat_prompt?: string;
     threat_search_window_days?: number;
+    /* kind of watch: vuln | threat | contextual, fixed at creation */
+    kind?: string;
+    /* contextual watch: Markdown context, and whether its technologies
+       were derived from an older version of it */
+    vuln_context?: string;
+    context_products_stale?: boolean;
+    context_extracting?: boolean;
+    context_extraction_error?: string;
 }
 
 interface WatchTarget {
@@ -46,9 +54,12 @@ interface WatchTarget {
     label?: string;
     version_constraint?: string;
     enabled?: boolean;
+    /** "manual", "extracted" (contextual watch) or "excluded". */
+    origin?: string;
 }
 
 interface WatchAlertMatch {
+    scope_id?: string;
     scope_name: string;
     match_kind?: string;
     match_value?: string;
@@ -69,16 +80,23 @@ interface WatchAlert {
     ingested_at?: string;
     status?: string;
     note?: string;
+    /** The contextual watch whose analysis dismissed it automatically. */
+    auto_closed_by?: string | null;
+    /** Most pressing contextual impact among the visible contextual watches. */
+    context_impact?: string;
     matches?: WatchAlertMatch[];
     references_json?: string[];
 }
 
 /** AI analysis of an alert (backend cache). */
 interface WatchAnalysis {
+    scope_id?: string | null;
     sections?: Record<string, string>;
     provider?: string;
     model?: string;
     generated_at?: string;
+    /** Judged before the last change of the alert, context or technologies. */
+    stale?: boolean;
 }
 
 /** Client-side filters of the alerts panel. */
@@ -87,6 +105,8 @@ interface WatchAlertFilters {
     status: string;
     source: string;
     scope_id: string;
+    /** Contextual impact, or "unjudged"; "" for all. */
+    context_impact: string;
     kev_only: boolean;
     q: string;
 }
@@ -121,12 +141,19 @@ interface WatchApiType {
     createTarget(scopeId: string, data: Record<string, unknown>): Promise<any>;
     updateTarget(scopeId: string, tid: string, data: Record<string, unknown>): Promise<any>;
     deleteTarget(scopeId: string, tid: string): Promise<any>;
+    restoreTarget(scopeId: string, tid: string): Promise<any>;
+    listFindings(scopeId: string): Promise<WatchFinding[]>;
+    createFinding(scopeId: string, data: { text: string; alert_id?: string }): Promise<WatchFinding>;
+    updateFinding(scopeId: string, fid: string, data: { text: string }): Promise<WatchFinding>;
+    deleteFinding(scopeId: string, fid: string): Promise<any>;
+    proposeFinding(scopeId: string, data: { alert_id: string; note: string }): Promise<{ text: string }>;
     listAlerts(params?: Record<string, string | number | boolean | null | undefined>): Promise<any>;
     getAlert(id: string): Promise<any>;
-    setAlertStatus(id: string, data: { status: string; note?: string }): Promise<any>;
+    setAlertStatus(id: string, data: { status: string; note?: string; from_analysis?: boolean; analysis_scope_id?: string }): Promise<any>;
     bulkSetAlertStatus(data: { ids: string[]; status: string }): Promise<any>;
-    getAlertAnalysis(id: string): Promise<any>;
-    analyzeAlert(id: string): Promise<any>;
+    getAlertAnalysis(id: string, scopeId?: string): Promise<any>;
+    extractProducts(scopeId: string): Promise<any>;
+    analyzeAlert(id: string, scopeId?: string, force?: boolean): Promise<any>;
     getAlertSbomImpact(id: string): Promise<any>;
     listFeeds(): Promise<any>;
     runFeedNow(source: string): Promise<any>;
@@ -161,7 +188,21 @@ interface Window {
     /* alert detail state (Watch_app.ts) */
     _currentAlertId?: string | null;
     _currentAnalysis?: WatchAnalysis | null;
+    _currentContextAnalyses?: Record<string, WatchAnalysis | null>;
     _watchAlertsBulkToggle?: (alertId: string) => void;
     _watchAlertsBulkToggleAll?: () => void;
     _watchAlertsBulkSetStatus?: (scope: string, status: string) => void;
+}
+
+/** A fact about the environment of a contextual watch, established while
+ *  triaging an alert. */
+interface WatchFinding {
+    id: string;
+    scope_id: string;
+    text: string;
+    alert_id?: string | null;
+    alert_ref?: string;
+    created_by_email?: string;
+    created_at: string;
+    updated_at: string;
 }
