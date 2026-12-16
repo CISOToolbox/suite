@@ -590,7 +590,7 @@ function _renderTargetsList(box: HTMLElement, scope: WatchScope, targets: WatchT
         box.innerHTML = '<div class="ct-journal-sep ct-italic ct-text-meta ct-py-1 ct-px-1">' + esc(t("targets.empty")) + '</div>';
         return;
     }
-    var h = '<div class="ct-flex ct-body ct-gap-1">';
+    var h = '<div class="ct-flex ct-col ct-gap-1">';
     targets.forEach(function(tg) {
         // The three backgrounds were hardcoded hex: they stayed light in dark
         // theme. The base tone follows the theme, the class keeps the typography.

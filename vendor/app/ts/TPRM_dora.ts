@@ -569,7 +569,7 @@ function _renderVendorCard(v: TprmVendor, opts: any) {
     if (vArrs.length === 0) {
         h += '<div style="padding:var(--ct-s3);border:1px dashed var(--ct-line);border-radius:var(--ct-r-md);color:var(--ct-ink-2);text-align:center;font-size:var(--ct-text-data)">' + esc(t("dora.byvendor.no_arrangements")) + '</div>';
     } else {
-        h += '<div class="ct-flex ct-body ct-gap-2">';
+        h += '<div class="ct-flex ct-col ct-gap-2">';
         vArrs.forEach(function(a) {
             var aSubs = subsByArr[a.id] || [];
             var aFns = (a.function_ids || []).map(function(id: any) {
