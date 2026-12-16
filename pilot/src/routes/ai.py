@@ -132,6 +132,36 @@ def _hit_output_cap(provider: str, data: dict) -> bool:
     return (choices[0] or {}).get("finish_reason") == "length"
 
 
+def _text_parts(content) -> str:
+    """The text of a message content: a string, or a list of parts of which
+    only the "text" ones count. Some OpenAI-compatible providers (Mistral
+    among them) answer with a list, and a reasoning model puts its thinking
+    in parts of another type before the answer."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        p.get("text", "") if isinstance(p, dict) and p.get("type", "text") == "text" and isinstance(p.get("text"), str)
+        else (p if isinstance(p, str) else "")
+        for p in content
+    )
+
+
+def _reply_text(provider: str, data: dict) -> str:
+    """The answer text of a provider's JSON reply, always a string."""
+    if provider in ("anthropic", "bedrock"):
+        return _text_parts(data.get("content") or [])
+    if provider == "gemini":
+        cand = (data.get("candidates") or [{}])[0] or {}
+        parts = (cand.get("content") or {}).get("parts") or []
+        # A part flagged "thought" is the model's reasoning, not its answer.
+        return "".join(p.get("text", "") for p in parts
+                       if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text", ""), str))
+    message = ((data.get("choices") or [{}])[0] or {}).get("message") or {}
+    return _text_parts(message.get("content"))
+
+
 async def _get_api_key(provider: str, db: AsyncSession) -> str | None:
     key_name = f"ai_key_{provider}"
     result = await db.execute(select(AppSettings).where(AppSettings.key == key_name))
@@ -257,13 +287,7 @@ async def ai_complete(body: AICompleteRequest, user: User = Depends(get_current_
         raise HTTPException(status_code=502, detail=f"AI provider returned error {resp.status_code}")
 
     data = resp.json()
-    if body.provider in ("anthropic", "bedrock"):
-        text = data.get("content", [{}])[0].get("text", "")
-    elif body.provider == "gemini":
-        parts = (data.get("candidates", [{}])[0].get("content", {}) or {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts)
-    else:
-        text = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    text = _reply_text(body.provider, data)
     if _hit_output_cap(body.provider, data):
         # The provider answers 200 with a reply cut mid-sentence. Returning it
         # as-is pushed the failure to the caller, which reported "invalid AI
