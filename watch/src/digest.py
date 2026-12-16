@@ -45,7 +45,7 @@ from sqlalchemy import and_, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.analysis import generate_or_get
+from src.analysis import generate_or_get, generate_or_get_contextual
 from src.database import async_session
 from src.digest_filter import passes_threshold, digest_suppressed
 from src.digest_grouping import AlertGroup, group_alerts
@@ -107,6 +107,15 @@ _L = {
         "sec_exploitation": "Exploitation status", "sec_affected": "Affected components",
         "sec_impact": "Business impact", "sec_actions": "Recommended actions",
         "sec_references": "References",
+        "ctx_impact": "Impact in your context",
+        "ctx_impacts": {"high": "HIGH", "medium": "MEDIUM", "low": "LOW",
+                        "not_applicable": "NOT APPLICABLE", "to_verify": "TO VERIFY"},
+        "ctx_decision": "Proposed decision",
+        "ctx_decisions": {"act": "Act", "no_action": "No action needed",
+                          "to_verify": "To verify"},
+        "ctx_justification": "Justification", "ctx_mitigation": "Mitigation",
+        "ctx_deadline": "Deadline", "ctx_verification": "To verify",
+        "ctx_na_title": "Not applicable in your context",
         "footer": ("CISO Toolbox · Watch — digest sent automatically. "
                    "Thresholds are set in the scope settings."),
         "hello": "Hello,", "hello_name": "Hello {name},",
@@ -152,6 +161,15 @@ _L = {
         "sec_exploitation": "Exploitation", "sec_affected": "Composants affectés",
         "sec_impact": "Impact métier", "sec_actions": "Actions recommandées",
         "sec_references": "Références",
+        "ctx_impact": "Impact dans votre contexte",
+        "ctx_impacts": {"high": "ÉLEVÉ", "medium": "MOYEN", "low": "FAIBLE",
+                        "not_applicable": "NON APPLICABLE", "to_verify": "À VÉRIFIER"},
+        "ctx_decision": "Décision proposée",
+        "ctx_decisions": {"act": "À traiter", "no_action": "Ne nécessite pas d'action",
+                          "to_verify": "À vérifier"},
+        "ctx_justification": "Justification", "ctx_mitigation": "Mitigation",
+        "ctx_deadline": "Échéance", "ctx_verification": "À vérifier",
+        "ctx_na_title": "Non applicables dans votre contexte",
         "footer": ("CISO Toolbox · Watch — digest envoyé automatiquement. "
                    "Seuils configurables dans les paramètres du périmètre."),
         "hello": "Bonjour,", "hello_name": "Bonjour {name},",
@@ -245,6 +263,8 @@ def _is_due(target, now_utc: datetime) -> bool:
     """
     if not getattr(target, "digest_enabled", True):
         return False
+    if (getattr(target, "kind", None) or "vuln") == "threat":
+        return False
     # NB: `or 7` would map digest_hour=0 (midnight) to 7am — use explicit
     # None check so hour=0 / minute=0 remain themselves.
     h_raw = getattr(target, "digest_hour", None)
@@ -273,6 +293,8 @@ def _is_threat_due(scope: Scope, now_utc: datetime) -> bool:
     (uq_digest_user_scope_kind_date) prevent a same-day double-send.
     """
     if not getattr(scope, "threat_digest_enabled", True):
+        return False
+    if (getattr(scope, "kind", None) or "vuln") != "threat":
         return False
     if not (getattr(scope, "threat_prompt", "") or "").strip():
         return False
@@ -396,6 +418,40 @@ def _alert_link(alert_id: uuid.UUID) -> str:
     return f"{base}/watch/#alerts/{alert_id}" if base else ""
 
 
+# Contextual impact: card order (most pressing first) and colour.
+_IMPACT_ORDER = {"high": 0, "to_verify": 1, "medium": 2, "low": 3, "not_applicable": 4}
+_IMPACT_COLORS = {"high": "#c0392b", "to_verify": "#8e44ad", "medium": "#e67e22",
+                  "low": "#27ae60", "not_applicable": "#7f8c8d"}
+
+
+def _impact(analysis: AlertAnalysis | None) -> str:
+    """The contextual impact of an analysis, "" for a generic one."""
+    return ((analysis.sections if analysis else None) or {}).get("contextual_impact", "")
+
+
+def _verdict_html(sections: dict, L: dict) -> str:
+    """Impact, decision and justification of a contextual analysis; "" for a
+    generic one."""
+    impact = sections.get("contextual_impact", "")
+    if not impact:
+        return ""
+    colour = _IMPACT_COLORS.get(impact, "#7f8c8d")
+    decision = L["ctx_decisions"].get(sections.get("decision", ""), "")
+    justification = sections.get("justification") or ""
+    return (
+        f"<div style='margin-top:12px;padding:10px 12px;border-left:4px solid {colour};"
+        f"background:#f8f9fa'>"
+        f"<div><span style='font-size:12px;text-transform:uppercase;color:#7f8c8d;"
+        f"font-weight:600'>{h_esc(L['ctx_impact'])}</span> "
+        f"<span style='background:{colour};color:#fff;padding:1px 8px;border-radius:10px;"
+        f"font-size:11px;font-weight:700'>{h_esc(L['ctx_impacts'].get(impact, impact))}</span></div>"
+        + (f"<div style='margin-top:6px'><b>{h_esc(L['ctx_decision'])} :</b> {h_esc(decision)}</div>"
+           if decision else "")
+        + (f"<div style='margin-top:6px'>{h_esc(justification)}</div>" if justification else "")
+        + "</div>"
+    )
+
+
 def _render_group_card(
     group: AlertGroup, analysis: AlertAnalysis | None, L: dict,
 ) -> str:
@@ -493,6 +549,7 @@ def _render_group_card(
         )
 
     body_html = "".join([
+        _verdict_html(sections, L),
         _sec(L["sec_summary"], "executive_summary"),
         _sec(L["sec_technical"], "technical_detail"),
         _sec(L["sec_exploitation"], "exploitation_status"),
@@ -500,6 +557,9 @@ def _render_group_card(
         _sec(L["sec_impact"], "business_impact"),
         _sec(L["sec_actions"], "recommended_actions"),
         _sec(L["sec_references"], "references_curated"),
+        _sec(L["ctx_mitigation"], "mitigation"),
+        _sec(L["ctx_deadline"], "deadline"),
+        _sec(L["ctx_verification"], "verification"),
     ])
     if not body_html:
         # No analysis yet — render the raw summary as a fallback so the
@@ -570,17 +630,53 @@ def _intro(key: str, scope_name: str, since: datetime | None, L: dict) -> str:
     return L[key].format(scope=h_esc(scope_name), since=h_esc(_since_txt(since, L)))
 
 
+def _not_applicable_list(groups: list[AlertGroup],
+                         analyses: dict[uuid.UUID, AlertAnalysis], L: dict) -> str:
+    """The alerts the contextual analysis found not applicable: one line
+    each, with the justification."""
+    if not groups:
+        return ""
+    rows = []
+    for g in groups:
+        a = g.primary
+        ref = g.cve_id or f"{a.source}:{a.external_id}"
+        why = (analyses[a.id].sections or {}).get("justification") or ""
+        rows.append(
+            f"<li style='margin:6px 0'><span style='font-family:monospace'>{h_esc(ref)}</span>"
+            f" — {h_esc((a.title or '')[:200])}"
+            + (f"<div style='color:#555;font-size:13px'>{h_esc(why)}</div>" if why else "")
+            + "</li>"
+        )
+    return (
+        f'<h3 style="color:#7f8c8d;margin-top:24px">{h_esc(L["ctx_na_title"])} ({len(groups)})</h3>'
+        f"<ul style='padding-left:18px'>{''.join(rows)}</ul>"
+    )
+
+
 def _vuln_section(groups: list[AlertGroup],
                   analyses: dict[uuid.UUID, AlertAnalysis], L: dict) -> str:
     """The "Critical vulnerabilities" section: one card per group, or a line
-    saying there is none."""
+    saying there is none.
+
+    With contextual analyses (a scope describing its context), cards are
+    sorted by impact in that context, then by risk score as before, and the
+    not-applicable alerts, KEV-listed ones excepted, move to a compact list at
+    the end."""
     heading = ('<h2 style="color:#2c3e50;border-bottom:2px solid #c0392b;'
                'padding-bottom:6px;margin-top:28px">')
     if groups:
+        impact = {g.primary.id: _impact(analyses.get(g.primary.id)) for g in groups}
+        # A KEV-listed vulnerability is exploited in the wild: it keeps its
+        # card, verdict included, whatever the analysis says.
+        not_applicable = [g for g in groups
+                          if impact[g.primary.id] == "not_applicable" and not g.kev_listed]
+        shown = sorted((g for g in groups if g not in not_applicable),
+                       key=lambda g: _IMPACT_ORDER.get(impact[g.primary.id], 1))
         cards = "".join(
-            _render_group_card(g, analyses.get(g.primary.id), L) for g in groups
+            _render_group_card(g, analyses.get(g.primary.id), L) for g in shown
         )
-        return f'{heading}{h_esc(L["vuln_title"])} ({len(groups)})</h2>{cards}'
+        return (f'{heading}{h_esc(L["vuln_title"])} ({len(shown)})</h2>{cards}'
+                + _not_applicable_list(not_applicable, analyses, L))
     return (
         f'{heading}{h_esc(L["vuln_title"])}</h2>'
         f'<div style="padding:14px;color:#7f8c8d;background:#fafafa;'
@@ -926,8 +1022,10 @@ def render_html(
     since: datetime | None = None,
     language: str = "en",
     threat_skipped: str = "",
+    kind: str = "",
 ) -> str:
-    """Combined vuln + threat preview body.
+    """Combined vuln + threat preview body; with ``kind``, only the
+    section of that kind of watch.
 
     Kept for ``/api/digest/preview`` so a user can see both sections
     on one page. The two scheduled digests use
@@ -935,11 +1033,12 @@ def render_html(
     directly so each email shows only its own section.
     """
     L = _texts(language)
-    threat_section = _render_threat_section(
+    threat_section = "" if kind in ("vuln", "contextual") else _render_threat_section(
         threat_brief_html, threat_citations or [], language, skipped=threat_skipped,
     )
+    vuln_section = "" if kind == "threat" else _vuln_section(groups, analyses, L)
     return _wrap_html(_greeting(user_name, L), _intro("intro_preview", scope_name, since, L),
-                      _vuln_section(groups, analyses, L) + threat_section, L["footer"])
+                      vuln_section + threat_section, L["footer"])
 
 
 def _send_smtp(to: str, subject: str, html: str) -> tuple[bool, str]:
@@ -951,9 +1050,11 @@ def _send_smtp(to: str, subject: str, html: str) -> tuple[bool, str]:
 
 
 async def _build_analyses(
-    db: AsyncSession, groups: list[AlertGroup]
+    db: AsyncSession, groups: list[AlertGroup], scope: Scope | None = None,
 ) -> dict[uuid.UUID, AlertAnalysis]:
-    """Fetch-or-generate an :class:`AlertAnalysis` for each group primary.
+    """Fetch-or-generate an :class:`AlertAnalysis` for each group primary:
+    the contextual analysis when ``scope`` describes its implementation
+    context, the generic one otherwise.
 
     Calls run with bounded concurrency (semaphore) so a digest of 50+
     vulnerabilities completes in a few minutes instead of half an hour.
@@ -969,6 +1070,8 @@ async def _build_analyses(
     if not groups:
         return out
     sem = asyncio.Semaphore(int(os.getenv("WATCH_ANALYSIS_CONCURRENCY", "4")))
+    contextual = (scope is not None and getattr(scope, "kind", "vuln") == "contextual"
+                  and bool((scope.vuln_context or "").strip()))
 
     async def _one(g: AlertGroup) -> tuple[uuid.UUID, AlertAnalysis | None]:
         # Each task takes its own AsyncSession — SQLAlchemy's async session
@@ -978,9 +1081,14 @@ async def _build_analyses(
         async with sem:
             try:
                 async with async_session() as task_db:
-                    row = await generate_or_get(
-                        task_db, a, None, language=_DIGEST_LANGUAGE,
-                    )
+                    if contextual:
+                        row = await generate_or_get_contextual(
+                            task_db, a, scope, None, language=_DIGEST_LANGUAGE,
+                        )
+                    else:
+                        row = await generate_or_get(
+                            task_db, a, None, language=_DIGEST_LANGUAGE,
+                        )
                     return a.id, row
             except Exception:
                 logger.exception(
@@ -1121,7 +1229,7 @@ async def _send_vuln_digest(
         logger.info("vuln digest skipped (empty) for %s scope %s", email, scope.name)
         return False
 
-    analyses = await _build_analyses(db, groups)
+    analyses = await _build_analyses(db, groups, scope)
     display_name = recipient_user.name if recipient_user else ""
     html = render_vuln_digest_html(
         scope.name, groups, analyses,
@@ -1304,6 +1412,8 @@ async def force_send_digest_for_scope(
     """
     if kind not in ("vuln", "threat"):
         raise ValueError("kind must be 'vuln' or 'threat'")
+    if (kind == "threat") != ((getattr(scope, "kind", None) or "vuln") == "threat"):
+        raise ValueError("a threat watch sends threat digests, any other watch vulnerability digests")
     if kind == "threat" and not (getattr(scope, "threat_prompt", "") or "").strip():
         raise ValueError("scope has no threat_prompt configured")
 

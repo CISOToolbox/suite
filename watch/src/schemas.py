@@ -72,8 +72,14 @@ _SEVERITY_VALUES = ("critical", "high", "medium", "low", "unknown")
 _THREAT_DIGEST_FREQUENCIES = ("off", "daily", "weekly")
 
 
+SCOPE_KINDS = ("vuln", "threat", "contextual")
+
+
 class ScopeCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
+    # Fixed at creation: "vuln" (technologies by hand), "threat" (threat
+    # brief), "contextual" (Markdown context the technologies derive from).
+    kind: str = Field("vuln", pattern="^(vuln|threat|contextual)$")
     description: str = Field("", max_length=10000)
     digest_enabled: bool = True
     digest_hour: int = Field(7, ge=0, le=23)
@@ -94,6 +100,8 @@ class ScopeCreate(BaseModel):
     # digest time. Empty string = threat digest disabled for this scope.
     threat_prompt: str = Field("", max_length=10000)
     threat_search_window_days: int = Field(7, ge=1, le=30)
+    # Contextual watch: Markdown description of the environment.
+    vuln_context: str = Field("", max_length=20000)
 
 
 class ScopeUpdate(BaseModel):
@@ -119,6 +127,7 @@ class ScopeUpdate(BaseModel):
     threat_digest_timezone: str | None = Field(None, max_length=64)
     threat_prompt: str | None = Field(None, max_length=10000)
     threat_search_window_days: int | None = Field(None, ge=1, le=30)
+    vuln_context: str | None = Field(None, max_length=20000)
 
 
 class ScopeRecipientResponse(BaseModel):
@@ -168,6 +177,15 @@ class ScopeResponse(BaseModel):
     threat_digest_timezone: str = "Europe/Paris"
     threat_prompt: str = ""
     threat_search_window_days: int = 7
+    kind: str = "vuln"
+    vuln_context: str = ""
+    # Contextual watch: the context changed since its technologies were
+    # last derived from it.
+    context_products_stale: bool = False
+    # The background extraction of its technologies is running; why the last
+    # one failed ("" if it succeeded).
+    context_extracting: bool = False
+    context_extraction_error: str = ""
     created_at: datetime
     updated_at: datetime
     recipients: list[ScopeRecipientResponse] = []
@@ -197,6 +215,9 @@ class WatchTargetCreate(BaseModel):
 
 
 class WatchTargetUpdate(BaseModel):
+    # A new kind or value re-keys the technology: its matches are recomputed.
+    kind: str | None = Field(None, pattern="^(cpe|purl|keyword)$")
+    value: str | None = Field(None, min_length=2, max_length=500)
     label: str | None = Field(None, max_length=200)
     version_constraint: str | None = Field(None, max_length=100)
     notes: str | None = Field(None, max_length=5000)
@@ -212,6 +233,7 @@ class WatchTargetResponse(BaseModel):
     version_constraint: str
     notes: str
     enabled: bool
+    origin: str = "manual"
     created_at: datetime
     updated_at: datetime
     model_config = {"from_attributes": True}
@@ -250,13 +272,27 @@ class AlertResponse(BaseModel):
     # Hydrated by routes:
     status: str = "new"
     note: str = ""
+    # The contextual watch whose analysis dismissed the alert automatically
+    # for this user (src/context_triage.py); None for a status the user set.
+    auto_closed_by: uuid.UUID | None = None
+    # The most pressing contextual impact among the verdicts of the visible
+    # contextual watches; "" when none judged it.
+    context_impact: str = ""
     matches: list[AlertMatchResponse] = []
+    # Visible scopes that matched the alert and describe a context: the
+    # ones a contextual analysis can be asked for.
+    context_scope_ids: list[uuid.UUID] = []
     model_config = {"from_attributes": True}
 
 
 class AlertStatusUpdate(BaseModel):
     status: str = Field(..., pattern="^(new|ack|in_progress|dismissed|resolved)$")
     note: str = Field("", max_length=5000)
+    # Set when the alert is dismissed with the justification of the current
+    # contextual analysis of this scope, which must propose no action; kept
+    # in the audit trail.
+    from_analysis: bool = False
+    analysis_scope_id: uuid.UUID | None = None
 
 
 class AlertBulkStatusUpdate(BaseModel):
@@ -267,11 +303,15 @@ class AlertBulkStatusUpdate(BaseModel):
 
 class AlertAnalysisResponse(BaseModel):
     alert_id: uuid.UUID
+    scope_id: uuid.UUID | None = None
     content_hash: str
     sections: dict[str, Any] = {}
     provider: str
     model: str
     generated_at: datetime
+    # A contextual verdict judged before the last change of the alert, the
+    # context or the technologies: still the one the list sorts by.
+    stale: bool = False
     model_config = {"from_attributes": True}
 
 

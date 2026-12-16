@@ -85,7 +85,7 @@ def _user(module_role, ai="false", role="user"):
 
 def _scope(owner, prompt=""):
     return SimpleNamespace(id=uuid.uuid4(), owner_id=owner.id, name="MedSecure",
-                           threat_prompt=prompt)
+                           kind="threat", threat_prompt=prompt)
 
 
 @pytest.fixture(autouse=True)
@@ -105,7 +105,7 @@ def _async(value):
 
 
 def _create_body(prompt=""):
-    return scopes.ScopeCreate(name="MedSecure", threat_prompt=prompt)
+    return scopes.ScopeCreate(name="MedSecure", kind="threat", threat_prompt=prompt)
 
 
 # ── Role gate ────────────────────────────────────────────────────

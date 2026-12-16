@@ -143,6 +143,9 @@ async def _ingest_one(feed: FeedAdapter, now: datetime) -> None:
 
             # Journal only ingest runs that brought NEW alerts.
             if items_new:
+                # New matches: contextual watches judge them now.
+                from src import context_triage
+                context_triage.wake()
                 from src.audit_common import log_write
                 await log_write(db, None, None, "feed.auto_ingest", actor="scheduler",
                                 entity_type="alert", target=feed.source,

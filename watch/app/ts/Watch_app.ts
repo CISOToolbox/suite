@@ -319,6 +319,7 @@ function _scopeCard(s: WatchScope, editable: boolean): string {
     var h = '<div class="scope-card" data-click="openScopeDetails" data-args=\'' + _da(s.id) + '\'>';
     h +=   '<div class="ct-flex ct-items-start ct-row-between ct-gap-2">';
     h +=     '<div style="font-weight:600;font-size:var(--ct-text-body);line-height:1.3">' + esc(s.name) + '</div>';
+    h +=     '<span class="ct-badge" data-tone="accent">' + esc(t("scopes.kind." + (s.kind || "vuln"))) + '</span>';
     if (!editable) {
         h +=   '<span class="ct-bg-info-tint ct-text-info-ink ct-text-label ct-py-1 ct-px-1 ct-r-sm ct-nowrap" title="' + esc(t("scopes.shared_by") + " " + s.owner_email) + '">' + esc(t("scopes.badge_shared")) + '</span>';
     }
@@ -343,8 +344,28 @@ function _scopeCard(s: WatchScope, editable: boolean): string {
 
 // ── Create / edit modal ──────────────────────────────────────────
 
+var _WATCH_KINDS = ["vuln", "contextual", "threat"];
+
+/** First step of a new watch: its kind, fixed afterwards. */
 function openScopeCreate(): void {
-    _openScopeEditor(null);
+    var h = '<div class="ct-p-1">';
+    h +=   '<h3 class="ct-mb-3">' + esc(t("scopes.kind.choose_title")) + '</h3>';
+    h +=   '<div class="ct-flex ct-col ct-gap-2">';
+    _WATCH_KINDS.forEach(function(k) {
+        h += '<div class="ct-bordered ct-r-md ct-p-3 ct-clickable" role="button" tabindex="0" data-click="openScopeCreateKind" data-args=\'' + _da(k) + '\'>';
+        h +=   '<div class="ct-strong ct-mb-1">' + esc(t("scopes.kind." + k)) + '</div>';
+        h +=   '<div class="ct-text-meta ct-muted">' + esc(t("scopes.kind." + k + "_hint")) + '</div>';
+        h += '</div>';
+    });
+    h +=   '</div>';
+    h += '</div>';
+    ct_modal.open({ body: h, size: "md" });
+}
+
+function openScopeCreateKind(kind: string): void {
+    if (_WATCH_KINDS.indexOf(kind) < 0) return;
+    _closeModal();
+    _openScopeEditor(null, kind);
 }
 
 async function openScopeDetails(id: string): Promise<void> {
@@ -354,12 +375,20 @@ async function openScopeDetails(id: string): Promise<void> {
     _openScopeEditor(s);
 }
 
-function _openScopeEditor(scope: WatchScope | null): void {
+/** The account may call the AI (administrator, AI granted, or auth off). */
+function _watchCanUseAi(): boolean {
+    return !!(window._aiRuntime && window._aiRuntime.can_use);
+}
+
+function _openScopeEditor(scope: WatchScope | null, newKind?: string): void {
     var isNew = !scope;
     var canEdit = isNew || (scope && scope.is_owner);
+    var kind = scope ? (scope.kind || "vuln") : (newKind || "vuln");
     var h = '';
     h += '<div class="ct-p-1">';
     h +=   '<h3 style="margin:0 0 var(--ct-s4) 0">' + esc(isNew ? t("scopes.modal.new_title") : t("scopes.modal.edit_title")) + '</h3>';
+    h +=   '<input type="hidden" id="scope-kind" value="' + esc(kind) + '" data-scope-id="' + esc(scope ? scope.id : "") + '">';
+    h +=   '<div class="ct-mb-3"><span class="ct-badge" data-tone="accent">' + esc(t("scopes.kind." + kind)) + '</span></div>';
     h +=   '<label class="ct-block ct-text-meta ct-ink-1 ct-mb-1">' + esc(t("scopes.modal.name_label")) + '</label>';
     h +=   '<input type="text" id="scope-name" value="' + esc(scope ? scope.name : "") + '" maxlength="200"' + (canEdit ? '' : ' readonly') + ' class="ct-w-full ct-p-2 ct-bordered ct-r-md ct-mb-3 ct-text-ui">';
     h +=   '<label class="ct-block ct-text-meta ct-ink-1 ct-mb-1">' + esc(t("scopes.modal.description_label")) + '</label>';
@@ -368,6 +397,9 @@ function _openScopeEditor(scope: WatchScope | null): void {
     // ─────────────────────────────────────────────────────────────
     // Section A — VULNERABILITIES (vuln digest cadence + thresholds + targets)
     // ─────────────────────────────────────────────────────────────
+    // The context of a contextual watch comes first: everything follows from it.
+    if (kind === "contextual") h += _contextBlock(scope, !!canEdit);
+    if (kind !== "threat") {
     var dEnabled = scope && scope.digest_enabled !== undefined ? !!scope.digest_enabled : true;
     var dHour = scope && scope.digest_hour !== undefined ? scope.digest_hour : 7;
     var dMin = scope && scope.digest_minute !== undefined ? scope.digest_minute : 0;
@@ -379,8 +411,8 @@ function _openScopeEditor(scope: WatchScope | null): void {
     h += '<div class="ct-mb-3 ct-bordered ct-r-lg ct-bg-alt ct-overflow-hidden">';
     h +=   '<label style="display:flex;align-items:center;gap:10px;padding:12px 14px;cursor:' + (canEdit ? 'pointer' : 'default') + ';font-size:var(--ct-text-ui);font-weight:600;color:var(--ct-ink);background:var(--ct-surface-2);border-bottom:1px solid var(--ct-line)">';
     h +=     '<input type="checkbox" id="scope-digest-enabled"' + (dEnabled ? ' checked' : '') + (canEdit ? '' : ' disabled') + ' style="cursor:' + (canEdit ? 'pointer' : 'default') + ';transform:scale(1.15)">';
-    h +=     '<span>' + esc(t("scopes.modal.section_vuln_title")) + '</span>';
-    h +=     '<span class="ct-ml-auto ct-text-label ct-journal-sep ct-normal">' + esc(t("scopes.modal.section_vuln_subtitle")) + '</span>';
+    h +=     '<span>' + esc(t(kind === "contextual" ? "scopes.modal.section_contextual_title" : "scopes.modal.section_vuln_title")) + '</span>';
+    h +=     '<span class="ct-ml-auto ct-text-label ct-journal-sep ct-normal">' + esc(t(kind === "contextual" ? "scopes.modal.section_contextual_subtitle" : "scopes.modal.section_vuln_subtitle")) + '</span>';
     h +=   '</label>';
     h +=   '<div id="vuln-config-body" style="padding:12px 14px;display:' + (dEnabled ? 'block' : 'none') + '">';
     // — Cadence
@@ -420,8 +452,13 @@ function _openScopeEditor(scope: WatchScope | null): void {
     h +=       '<input type="number" id="scope-epss-min" min="0" max="1" step="0.01" value="' + esc(String(dEpss)) + '" placeholder="' + esc(t("scopes.modal.threshold_off")) + '"' + (canEdit ? '' : ' readonly') + ' class="ct-w-90 ct-py-1 ct-px-2 ct-bordered ct-r-sm ct-text-meta">';
     h +=       '<span class="ct-text-label ct-muted">' + esc(t("scopes.modal.epss_help")) + '</span>';
     h +=     '</div>';
-    // — Targets (monitored technologies) — needs an existing scope.
-    h +=     '<div style="font-size:var(--ct-text-data);font-weight:600;color:var(--ct-ink-1);margin:var(--ct-s2) 0 var(--ct-s1) 0">' + esc(t("targets.title")) + '</div>';
+    // — Targets (monitored technologies) — needs an existing scope. A
+    //   contextual watch derives them from its context; its owner may still
+    //   retouch them, and the extraction keeps those retouches.
+    h +=     '<div style="font-size:var(--ct-text-data);font-weight:600;color:var(--ct-ink-1);margin:var(--ct-s2) 0 var(--ct-s1) 0">' + esc(t(kind === "contextual" ? "targets.derived_title" : "targets.title")) + '</div>';
+    if (kind === "contextual" && canEdit && !isNew) {
+        h +=   '<div class="ct-text-label ct-muted ct-mb-1">' + esc(t("targets.retouch_hint")) + '</div>';
+    }
     if (isNew) {
         h +=   '<div class="ct-text-meta ct-journal-sep ct-italic ct-py-1 ct-px-1">' + esc(t("targets.save_first")) + '</div>';
     } else {
@@ -435,7 +472,8 @@ function _openScopeEditor(scope: WatchScope | null): void {
             h +=   '</select>';
             h +=   '<input type="text" id="target-value" placeholder="' + esc(t("targets.value_placeholder")) + '" class="ct-flex-1 ct-minw-180 ct-py-2 ct-px-2 ct-bordered ct-r-md ct-text-data">';
             h +=   '<input type="text" id="target-label" placeholder="' + esc(t("targets.label_placeholder")) + '" style="flex:0.7;min-width:140px;padding:var(--ct-s2) var(--ct-s2);border:1px solid var(--ct-line);border-radius:var(--ct-r-md);font-size:var(--ct-text-data)">';
-            h +=   '<button class="ct-btn" data-variant="primary" data-size="xs" data-click="addTargetToScope" data-args=\'' + _da(scope!.id) + '\'>+ ' + esc(t("targets.add")) + '</button>';
+            h +=   '<button id="target-submit" class="ct-btn" data-variant="primary" data-size="xs" data-click="addTargetToScope" data-args=\'' + _da(scope!.id) + '\'>+ ' + esc(t("targets.add")) + '</button>';
+            h +=   '<button id="target-cancel-edit" class="ct-btn ct-hidden" data-size="xs" data-click="cancelEditTarget">' + esc(t("targets.cancel_edit")) + '</button>';
             h += '</div>';
             h += '<div class="ct-mt-2 ct-flex ct-gap-1 ct-row-wrap ct-items-center">';
             h +=   '<input type="text" id="target-version" placeholder="' + esc(t("targets.version_placeholder")) + '" style="flex:0.6;min-width:120px;padding:var(--ct-s2) var(--ct-s2);border:1px solid var(--ct-line);border-radius:var(--ct-r-md);font-size:var(--ct-text-meta)">';
@@ -445,10 +483,12 @@ function _openScopeEditor(scope: WatchScope | null): void {
     }
     h +=   '</div>';
     h += '</div>';
+    }
 
     // ─────────────────────────────────────────────────────────────
     // Section B — MENACES (threat digest + LLM context + threat topics)
     // ─────────────────────────────────────────────────────────────
+    if (kind === "threat") {
     var tdEnabled = scope && scope.threat_digest_enabled !== undefined ? !!scope.threat_digest_enabled : true;
     var tdFreq = scope && scope.threat_digest_frequency ? scope.threat_digest_frequency : "weekly";
     var tdWday = scope && scope.threat_digest_weekday !== undefined ? scope.threat_digest_weekday : 0;
@@ -501,6 +541,8 @@ function _openScopeEditor(scope: WatchScope | null): void {
     h +=   '</div>';
     h += '</div>';
 
+    }
+
     // ─────────────────────────────────────────────────────────────
     // Section C — DESTINATAIRES (shared between both digests)
     // ─────────────────────────────────────────────────────────────
@@ -525,8 +567,11 @@ function _openScopeEditor(scope: WatchScope | null): void {
     // only when the toolbar resolved the user as admin (body.role-admin).
     var isAdmin = (document.body && document.body.classList.contains("ct-role-admin"));
     if (!isNew && isAdmin) {
-        h +=   '<button class="ct-btn" data-click="forceSendDigest" data-args=\'' + _da(scope!.id, "vuln") + '\' title="' + esc(t("scopes.modal.force_send_vuln_hint")) + '">' + esc(t("scopes.modal.force_send_vuln")) + '</button>';
-        h +=   '<button class="ct-btn" data-click="forceSendDigest" data-args=\'' + _da(scope!.id, "threat") + '\' title="' + esc(t("scopes.modal.force_send_threat_hint")) + '">' + esc(t("scopes.modal.force_send_threat")) + '</button>';
+        if (kind === "threat") {
+            h += '<button class="ct-btn" data-click="forceSendDigest" data-args=\'' + _da(scope!.id, "threat") + '\' title="' + esc(t("scopes.modal.force_send_threat_hint")) + '">' + esc(t("scopes.modal.force_send_threat")) + '</button>';
+        } else {
+            h += '<button class="ct-btn" data-click="forceSendDigest" data-args=\'' + _da(scope!.id, "vuln") + '\' title="' + esc(t("scopes.modal.force_send_vuln_hint")) + '">' + esc(t("scopes.modal.force_send_vuln")) + '</button>';
+        }
     }
     h +=     '<button class="ct-btn" data-click="_closeModal">' + esc(t("misc.close")) + '</button>';
     if (canEdit) {
@@ -567,11 +612,249 @@ function _openScopeEditor(scope: WatchScope | null): void {
         });
     }
 
+    if (!isNew && scope!.context_extracting) _followExtraction(scope!.id);
     if (!isNew) {
         _renderRecipientsList(scope!);
         if (canEdit) _loadDirectoryIntoDatalist();
         _loadAndRenderTargets(scope!);
+        if (kind === "contextual") _loadFindings(scope!);
     }
+}
+
+/** Contextual watch: the Markdown context, its import from a .md file, and
+ *  the extraction of the technologies it describes. */
+function _contextBlock(scope: WatchScope | null, canEdit: boolean): string {
+    var canAi = _watchCanUseAi();
+    var locked = !canEdit || !canAi;
+    var h = '<div class="ct-mb-3">';
+    h +=   '<label class="ct-block ct-text-meta ct-ink-1 ct-mb-1" for="scope-vuln-context">' + esc(t("scopes.modal.vuln_context_label")) + '</label>';
+    h +=   '<div class="ct-text-label ct-muted ct-mb-1">' + esc(t("scopes.modal.vuln_context_hint")) + '</div>';
+    h +=   '<div class="ct-text-label ct-muted ct-mb-1">' + esc(t("scopes.modal.auto_triage_hint")) + '</div>';
+    if (canEdit && !canAi) {
+        h += '<div class="ct-text-label ct-muted ct-italic ct-mb-1">' + esc(t("scopes.modal.vuln_context_no_ai")) + '</div>';
+    }
+    h +=   '<textarea id="scope-vuln-context" rows="14" maxlength="20000"' + (locked ? ' readonly' : '') + ' placeholder="' + esc(t("scopes.modal.vuln_context_placeholder")) + '" class="ct-journal-body ct-py-2 ct-px-2 ct-bordered ct-r-md ct-mono ct-text-meta ct-resize-y ct-box">' + esc(scope && scope.vuln_context ? scope.vuln_context : "") + '</textarea>';
+    if (!locked) {
+        h += '<div class="ct-flex ct-gap-2 ct-items-center ct-row-wrap ct-mt-2">';
+        h +=   '<label class="ct-btn" data-size="xs" for="scope-context-file">' + esc(t("scopes.modal.vuln_context_import")) + '</label>';
+        h +=   '<input type="file" id="scope-context-file" accept=".md,.markdown,.txt,text/markdown,text/plain" class="ct-hidden" data-change="importContextFile" data-pass-el="true">';
+        if (scope) {
+            h += '<button class="ct-btn" data-size="xs" data-click="extractContextProducts" data-args=\'' + _da(scope.id) + '\'>' + esc(t("scopes.modal.extract_products")) + '</button>';
+        }
+        h += '</div>';
+    }
+    if (scope && scope.context_products_stale && !scope.context_extracting) {
+        h += '<div class="ct-text-label ct-text-high-ink ct-mt-1">' + esc(t("scopes.modal.products_stale")) + '</div>';
+    }
+    var state = scope && scope.context_extracting ? "running" : (scope && scope.context_extraction_error ? "failed" : "");
+    h += '<div id="scope-extraction-note">' + _extractionNoteHtml(state, scope && scope.context_extraction_error || "") + '</div>';
+    if (scope) {
+        // Facts established while triaging its alerts: part of the context
+        // for the analyses to come (src/routes/findings.py).
+        h += '<div class="ct-mt-3 ct-text-data ct-strong ct-ink-1">' + esc(t("findings.title")) + '</div>';
+        h += '<div class="ct-text-label ct-muted ct-mb-1">' + esc(t("findings.hint")) + '</div>';
+        h += '<div id="scope-findings" class="ct-text-meta ct-muted">' + esc(t("misc.loading")) + '</div>';
+        if (canEdit) {
+            h += '<div class="ct-flex ct-gap-1 ct-mt-2 ct-items-start">';
+            h +=   '<textarea id="finding-new" rows="2" maxlength="2000" placeholder="' + esc(t("findings.placeholder")) + '" class="ct-flex-1 ct-py-1 ct-px-2 ct-bordered ct-r-md ct-font-inherit ct-text-meta ct-resize-y ct-box"></textarea>';
+            h +=   '<button class="ct-btn" data-size="xs" data-click="addFinding" data-args=\'' + _da(scope.id) + '\'>+ ' + esc(t("findings.add")) + '</button>';
+            h += '</div>';
+        }
+    }
+    h += '</div>';
+    return h;
+}
+
+/** The findings of a contextual watch, in its editor. */
+async function _loadFindings(scope: WatchScope): Promise<void> {
+    var box = document.getElementById("scope-findings");
+    if (!box) return;
+    var rows: WatchFinding[];
+    try { rows = await WatchAPI.listFindings(scope.id); }
+    catch (e: any) { box.innerHTML = '<div class="ct-text-critical">' + esc(e.message || t("error.generic")) + '</div>'; return; }
+    if (!rows.length) {
+        box.innerHTML = '<div class="ct-journal-sep ct-italic ct-py-1 ct-px-1">' + esc(t("findings.empty")) + '</div>';
+        return;
+    }
+    var h = '<div class="ct-flex ct-col ct-gap-1">';
+    rows.forEach(function(f) {
+        h += '<div id="finding-' + esc(f.id) + '" class="ct-flex ct-items-start ct-row-between ct-gap-2 ct-bordered ct-r-sm ct-py-1 ct-px-2">';
+        h +=   '<div class="ct-minw-0"><div class="ct-ink-1">' + esc(f.text) + '</div>';
+        h +=     '<div class="ct-text-label ct-muted">' + esc(_fmtDate(f.created_at)) + (f.alert_ref ? ' — ' + esc(f.alert_ref) : '') + (f.created_by_email ? ' — ' + esc(f.created_by_email) : '') + '</div></div>';
+        if (scope.is_owner) {
+            h += '<div class="ct-flex ct-gap-1">';
+            h +=   '<button data-click="editFinding" data-args=\'' + _da(scope.id, f.id) + '\' title="' + esc(t("findings.edit")) + '" class="ct-bg-none ct-no-border ct-clickable ct-muted ct-py-1 ct-px-1 ct-text-meta">✎</button>';
+            h +=   '<button data-click="deleteFinding" data-args=\'' + _da(scope.id, f.id) + '\' title="' + esc(t("findings.delete")) + '" class="ct-bg-none ct-no-border ct-clickable ct-text-critical ct-py-1 ct-px-1 ct-text-meta">×</button>';
+            h += '</div>';
+        }
+        h += '</div>';
+    });
+    h += '</div>';
+    box.innerHTML = h;
+    _shownFindings = {};
+    rows.forEach(function(f) { _shownFindings[f.id] = f; });
+}
+
+var _shownFindings: Record<string, WatchFinding> = {};
+
+async function _reloadFindings(scopeId: string): Promise<void> {
+    var s = await WatchAPI.getScope(scopeId);
+    await _loadFindings(s);
+}
+
+async function addFinding(scopeId: string): Promise<void> {
+    var area = document.getElementById("finding-new") as HTMLTextAreaElement | null;
+    var text = ((area && area.value) || "").trim();
+    if (text.length < 3) { showStatus(t("findings.too_short"), "err"); return; }
+    try {
+        await WatchAPI.createFinding(scopeId, { text: text });
+        if (area) area.value = "";
+        await _reloadFindings(scopeId);
+        showStatus(t("findings.saved"), "ok");
+    } catch (e: any) { showStatus(e.message || t("error.generic"), "err"); }
+}
+
+/** Swap a finding for an editable copy and its save button. */
+function editFinding(scopeId: string, findingId: string): void {
+    var row = document.getElementById("finding-" + findingId);
+    var f = _shownFindings[findingId];
+    if (!row || !f) return;
+    var h = '<div class="ct-flex ct-gap-1 ct-items-start ct-flex-1">';
+    h +=   '<textarea id="finding-edit-' + esc(findingId) + '" rows="2" maxlength="2000" class="ct-flex-1 ct-py-1 ct-px-2 ct-bordered ct-r-md ct-font-inherit ct-text-meta ct-resize-y ct-box">' + esc(f.text) + '</textarea>';
+    h +=   '<button class="ct-btn" data-variant="primary" data-size="xs" data-click="saveFinding" data-args=\'' + _da(scopeId, findingId) + '\'>' + esc(t("targets.save")) + '</button>';
+    h += '</div>';
+    row.innerHTML = h;
+}
+
+async function saveFinding(scopeId: string, findingId: string): Promise<void> {
+    var area = document.getElementById("finding-edit-" + findingId) as HTMLTextAreaElement | null;
+    var text = ((area && area.value) || "").trim();
+    if (text.length < 3) { showStatus(t("findings.too_short"), "err"); return; }
+    try {
+        await WatchAPI.updateFinding(scopeId, findingId, { text: text });
+        await _reloadFindings(scopeId);
+        showStatus(t("findings.saved"), "ok");
+    } catch (e: any) { showStatus(e.message || t("error.generic"), "err"); }
+}
+
+async function deleteFinding(scopeId: string, findingId: string): Promise<void> {
+    try {
+        await WatchAPI.deleteFinding(scopeId, findingId);
+        await _reloadFindings(scopeId);
+        showStatus(t("findings.deleted"), "ok");
+    } catch (e: any) { showStatus(e.message || t("error.generic"), "err"); }
+}
+
+var _CONTEXT_FILE_MAX = 200000;
+
+/** Load a .md file into the context field, which stays editable. */
+function importContextFile(input: HTMLInputElement): void {
+    var file = input && input.files && input.files[0];
+    if (!file) return;
+    if (file.size > _CONTEXT_FILE_MAX) { showStatus(t("scopes.error.context_file_size"), "err"); return; }
+    var reader = new FileReader();
+    reader.onload = function() {
+        var area = document.getElementById("scope-vuln-context") as HTMLTextAreaElement | null;
+        if (!area) return;
+        var text = String(reader.result || "");
+        if (text.length > 20000) showStatus(t("scopes.error.context_truncated"), "err");
+        area.value = text.substring(0, 20000);
+    };
+    reader.readAsText(file);
+    input.value = "";
+}
+
+/** Have the AI derive the watch's technologies from its saved context. It
+ *  runs in the background (a reasoning model may think for minutes): the
+ *  screen follows it. */
+async function extractContextProducts(scopeId: string): Promise<void> {
+    // The technologies before, to tell the new and the removed ones apart
+    // once it ends: a total alone reads as "only N created".
+    var before = await WatchAPI.listTargets(scopeId).catch(function() { return null; });
+    try {
+        await WatchAPI.extractProducts(scopeId);
+    } catch (e: any) {
+        showStatus(e.message || t("error.generic"), "err");
+        return;
+    }
+    showStatus(t("scopes.extracting"), "ok");
+    _setExtractionNote(scopeId, "running", "");
+    _followExtraction(scopeId, before);
+}
+
+/** "55 technologies derived from the context (26 CPE, 8 packages,
+ *  21 keywords) — 10 new, 0 removed." The second part only when the
+ *  technologies before are known. */
+function _extractionSummary(targets: WatchTarget[], before: WatchTarget[] | null): string {
+    var active = function(x: WatchTarget) { return x.origin !== "excluded"; };
+    targets = targets.filter(active);
+    before = before ? before.filter(active) : null;
+    var count = function(kind: string) { return targets.filter(function(x) { return x.kind === kind; }).length; };
+    var msg = t("scopes.extracted")
+        .replace("{n}", String(targets.length))
+        .replace("{cpe}", String(count("cpe")))
+        .replace("{purl}", String(count("purl")))
+        .replace("{keyword}", String(count("keyword")));
+    if (!before) return msg;
+    var key = function(x: WatchTarget) { return x.kind + "\u0000" + x.value; };
+    var was: Record<string, boolean> = {};
+    var now: Record<string, boolean> = {};
+    before.forEach(function(x) { was[key(x)] = true; });
+    targets.forEach(function(x) { now[key(x)] = true; });
+    var added = targets.filter(function(x) { return !was[key(x)]; }).length;
+    var removed = before.filter(function(x) { return !now[key(x)]; }).length;
+    return msg + " " + t("scopes.extracted_changes").replace("{added}", String(added)).replace("{removed}", String(removed));
+}
+
+var _EXTRACTION_POLL_MS = 5000;
+var _EXTRACTION_POLL_MAX = 240;   // 20 minutes
+var _followedExtractions: Record<string, boolean> = {};
+
+/** Poll the watch until its extraction ends, then report it and refresh
+ *  the technologies if its editor is still open. */
+async function _followExtraction(scopeId: string, before?: WatchTarget[] | null): Promise<void> {
+    if (_followedExtractions[scopeId]) return;
+    _followedExtractions[scopeId] = true;
+    try {
+        for (var i = 0; i < _EXTRACTION_POLL_MAX; i++) {
+            await new Promise(function(r) { setTimeout(r, _EXTRACTION_POLL_MS); });
+            var s: WatchScope;
+            try { s = await WatchAPI.getScope(scopeId); } catch (e: any) { continue; }
+            if (s.context_extracting) continue;
+            if (s.context_extraction_error) {
+                showStatus(t("scopes.extraction_failed").replace("{error}", s.context_extraction_error), "err");
+                _setExtractionNote(scopeId, "failed", s.context_extraction_error);
+            } else {
+                var targets = await WatchAPI.listTargets(scopeId).catch(function() { return []; });
+                showStatus(_extractionSummary(targets || [], before || null), "ok");
+                _setExtractionNote(scopeId, "", "");
+                var box = document.getElementById("scope-targets-list");
+                if (box && _editedScopeId() === scopeId) _renderTargetsList(box, s, targets || []);
+            }
+            return;
+        }
+    } finally {
+        delete _followedExtractions[scopeId];
+    }
+}
+
+/** Id of the watch whose editor is open, or "". */
+function _editedScopeId(): string {
+    var el = document.getElementById("scope-kind") as HTMLInputElement | null;
+    return (el && el.getAttribute("data-scope-id")) || "";
+}
+
+/** The extraction line of the open editor: running, failed, or nothing. */
+function _setExtractionNote(scopeId: string, state: string, error: string): void {
+    var note = document.getElementById("scope-extraction-note");
+    if (!note || _editedScopeId() !== scopeId) return;
+    note.innerHTML = _extractionNoteHtml(state, error);
+}
+
+function _extractionNoteHtml(state: string, error: string): string {
+    if (state === "running") return '<div class="ct-text-label ct-muted ct-italic ct-mt-1">' + esc(t("scopes.extracting")) + '</div>';
+    if (state === "failed") return '<div class="ct-text-label ct-text-critical ct-mt-1">' + esc(t("scopes.extraction_failed").replace("{error}", error)) + '</div>';
+    return "";
 }
 
 async function _loadAndRenderTargets(scope: WatchScope): Promise<void> {
@@ -585,32 +868,112 @@ async function _loadAndRenderTargets(scope: WatchScope): Promise<void> {
     }
 }
 
+/** Last list rendered, by id: the edit form reads a technology from it. */
+var _shownTargets: Record<string, WatchTarget> = {};
+/** Id of the technology the form edits, or "" when it adds one. */
+var _editingTargetId = "";
+
 function _renderTargetsList(box: HTMLElement, scope: WatchScope, targets: WatchTarget[]): void {
-    if (!targets || targets.length === 0) {
-        box.innerHTML = '<div class="ct-journal-sep ct-italic ct-text-meta ct-py-1 ct-px-1">' + esc(t("targets.empty")) + '</div>';
-        return;
-    }
-    var h = '<div class="ct-flex ct-col ct-gap-1">';
-    targets.forEach(function(tg) {
-        // The three backgrounds were hardcoded hex: they stayed light in dark
-        // theme. The base tone follows the theme, the class keeps the typography.
-        var _kindTone = tg.kind === "cpe" ? "medium" : tg.kind === "purl" ? "info" : "low";
-        var kindBadge = '<span class="ct-badge target-kind-badge" data-tone="' + _kindTone + '">' + esc(tg.kind) + '</span>';
-        var ver = tg.version_constraint ? ' <span class="ct-muted ct-text-label">' + esc(tg.version_constraint) + '</span>' : '';
-        var enabled = tg.enabled ? "" : ' <span class="ct-journal-sep ct-text-label ct-italic">(' + esc(t("targets.disabled")) + ')</span>';
-        var lbl = tg.label ? ' — <em class="ct-muted">' + esc(tg.label) + '</em>' : '';
-        h += '<div class="target-row" style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border:1px solid var(--ct-line);border-radius:6px;background:' + (tg.enabled ? "#fff" : "var(--ct-surface-2)") + ';font-size:0.88em">';
-        h +=   '<div style="overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0">' + kindBadge + '<code style="background:none;padding:0;font-size:var(--ct-text-ui)">' + esc(tg.value) + '</code>' + ver + lbl + enabled + '</div>';
-        if (scope.is_owner) {
-            h += '<div class="ct-flex ct-gap-1 ct-ml-2">';
-            h +=   '<button data-click="toggleTargetEnabled" data-args=\'' + _da(scope.id, tg.id, !tg.enabled) + '\' title="' + esc(tg.enabled ? t("targets.disable") : t("targets.enable")) + '" class="ct-bg-none ct-no-border ct-clickable ct-muted ct-py-1 ct-px-1 ct-text-meta">' + (tg.enabled ? "⏸" : "▶") + '</button>';
-            h +=   '<button data-click="removeTargetFromScope" data-args=\'' + _da(scope.id, tg.id) + '\' title="' + esc(t("targets.remove")) + '" style="background:none;border:none;cursor:pointer;color:var(--ct-critical);padding:var(--ct-s1) var(--ct-s1);font-size:var(--ct-text-body);line-height:1">×</button>';
-            h += '</div>';
-        }
+    cancelEditTarget();
+    _shownTargets = {};
+    (targets || []).forEach(function(tg) { _shownTargets[tg.id] = tg; });
+    var active = (targets || []).filter(function(tg) { return tg.origin !== "excluded"; });
+    var excluded = (targets || []).filter(function(tg) { return tg.origin === "excluded"; });
+    var kind = scope.kind || "vuln";
+    var editable = !!scope.is_owner && kind !== "threat";
+    var h = "";
+    if (active.length === 0) {
+        h += '<div class="ct-journal-sep ct-italic ct-text-meta ct-py-1 ct-px-1">' + esc(t("targets.empty")) + '</div>';
+    } else {
+        h += '<div class="ct-flex ct-col ct-gap-1">';
+        active.forEach(function(tg) { h += _targetRowHtml(scope, tg, editable, kind === "contextual"); });
         h += '</div>';
-    });
-    h += '</div>';
+    }
+    if (excluded.length) {
+        // Removed by hand from a contextual watch: the extraction leaves them
+        // out until they are restored.
+        h += '<details class="ct-mt-2"><summary class="ct-clickable ct-text-meta ct-muted">'
+           + esc(t("targets.excluded_title").replace("{n}", String(excluded.length))) + '</summary>';
+        h += '<div class="ct-text-label ct-muted ct-mt-1 ct-mb-1">' + esc(t("targets.excluded_hint")) + '</div>';
+        h += '<div class="ct-flex ct-col ct-gap-1">';
+        excluded.forEach(function(tg) {
+            h += '<div class="ct-flex ct-items-center ct-row-between ct-gap-2 ct-bordered ct-r-sm ct-py-1 ct-px-2">';
+            h +=   '<span class="ct-minw-0 ct-truncate"><code>' + esc(tg.value) + '</code>' + (tg.label ? ' — <em class="ct-muted">' + esc(tg.label) + '</em>' : '') + '</span>';
+            if (editable) {
+                h += '<button class="ct-btn" data-size="xs" data-click="restoreTarget" data-args=\'' + _da(scope.id, tg.id) + '\'>' + esc(t("targets.restore")) + '</button>';
+            }
+            h += '</div>';
+        });
+        h += '</div></details>';
+    }
     box.innerHTML = h;
+}
+
+function _targetRowHtml(scope: WatchScope, tg: WatchTarget, editable: boolean, contextual: boolean): string {
+    // The three backgrounds were hardcoded hex: they stayed light in dark
+    // theme. The base tone follows the theme, the class keeps the typography.
+    var _kindTone = tg.kind === "cpe" ? "medium" : tg.kind === "purl" ? "info" : "low";
+    var kindBadge = '<span class="ct-badge target-kind-badge" data-tone="' + _kindTone + '">' + esc(tg.kind) + '</span>';
+    var ver = tg.version_constraint ? ' <span class="ct-muted ct-text-label">' + esc(tg.version_constraint) + '</span>' : '';
+    var enabled = tg.enabled ? "" : ' <span class="ct-journal-sep ct-text-label ct-italic">(' + esc(t("targets.disabled")) + ')</span>';
+    var lbl = tg.label ? ' — <em class="ct-muted">' + esc(tg.label) + '</em>' : '';
+    // In a contextual watch, a technology added or edited by hand: the
+    // extraction no longer touches it.
+    var manual = contextual && tg.origin === "manual"
+        ? ' <span class="ct-badge" data-tone="info" title="' + esc(t("targets.manual_hint")) + '">' + esc(t("targets.manual")) + '</span>' : '';
+    var h = '<div class="target-row" style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px;border:1px solid var(--ct-line);border-radius:6px;background:' + (tg.enabled ? "#fff" : "var(--ct-surface-2)") + ';font-size:0.88em">';
+    h +=   '<div style="overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0">' + kindBadge + '<code style="background:none;padding:0;font-size:var(--ct-text-ui)">' + esc(tg.value) + '</code>' + ver + lbl + manual + enabled + '</div>';
+    if (editable) {
+        h += '<div class="ct-flex ct-gap-1 ct-ml-2">';
+        h +=   '<button data-click="startEditTarget" data-args=\'' + _da(tg.id) + '\' title="' + esc(t("targets.edit")) + '" class="ct-bg-none ct-no-border ct-clickable ct-muted ct-py-1 ct-px-1 ct-text-meta">✎</button>';
+        h +=   '<button data-click="toggleTargetEnabled" data-args=\'' + _da(scope.id, tg.id, !tg.enabled) + '\' title="' + esc(tg.enabled ? t("targets.disable") : t("targets.enable")) + '" class="ct-bg-none ct-no-border ct-clickable ct-muted ct-py-1 ct-px-1 ct-text-meta">' + (tg.enabled ? "⏸" : "▶") + '</button>';
+        h +=   '<button data-click="removeTargetFromScope" data-args=\'' + _da(scope.id, tg.id) + '\' title="' + esc(t(contextual ? "targets.exclude" : "targets.remove")) + '" style="background:none;border:none;cursor:pointer;color:var(--ct-critical);padding:var(--ct-s1) var(--ct-s1);font-size:var(--ct-text-body);line-height:1">×</button>';
+        h += '</div>';
+    }
+    h += '</div>';
+    return h;
+}
+
+/** Load a technology into the form below the list, which then saves it
+ *  instead of adding one. */
+function startEditTarget(targetId: string): void {
+    var tg = _shownTargets[targetId];
+    var kindSel = document.getElementById("target-kind") as HTMLSelectElement | null;
+    if (!tg || !kindSel) return;
+    kindSel.value = tg.kind;
+    (document.getElementById("target-value") as HTMLInputElement).value = tg.value;
+    (document.getElementById("target-label") as HTMLInputElement).value = tg.label || "";
+    (document.getElementById("target-version") as HTMLInputElement).value = tg.version_constraint || "";
+    _editingTargetId = targetId;
+    var submit = document.getElementById("target-submit");
+    if (submit) submit.textContent = t("targets.save");
+    var cancel = document.getElementById("target-cancel-edit");
+    if (cancel) cancel.classList.remove("ct-hidden");
+    (document.getElementById("target-value") as HTMLInputElement).focus();
+}
+
+function cancelEditTarget(): void {
+    if (!_editingTargetId) return;
+    _editingTargetId = "";
+    ["target-value", "target-label", "target-version"].forEach(function(id) {
+        var el = document.getElementById(id) as HTMLInputElement | null;
+        if (el) el.value = "";
+    });
+    var submit = document.getElementById("target-submit");
+    if (submit) submit.textContent = "+ " + t("targets.add");
+    var cancel = document.getElementById("target-cancel-edit");
+    if (cancel) cancel.classList.add("ct-hidden");
+}
+
+async function restoreTarget(scopeId: string, targetId: string): Promise<void> {
+    try {
+        await WatchAPI.restoreTarget(scopeId, targetId);
+        var s = await WatchAPI.getScope(scopeId);
+        await _loadAndRenderTargets(s);
+        showStatus(t("targets.restored"), "ok");
+    } catch(e: any) {
+        showStatus(e.message || t("error.generic"), "err");
+    }
 }
 
 async function addTargetToScope(scopeId: string): Promise<void> {
@@ -619,14 +982,17 @@ async function addTargetToScope(scopeId: string): Promise<void> {
     var label = ((document.getElementById("target-label") as HTMLInputElement).value || "").trim();
     var version = ((document.getElementById("target-version") as HTMLInputElement).value || "").trim();
     if (!value) { showStatus(t("targets.error.value_required"), "err"); return; }
+    var editing = _editingTargetId;
     try {
-        await WatchAPI.createTarget(scopeId, { kind: kind, value: value, label: label, version_constraint: version, enabled: true });
+        var fields = { kind: kind, value: value, label: label, version_constraint: version };
+        if (editing) await WatchAPI.updateTarget(scopeId, editing, fields);
+        else await WatchAPI.createTarget(scopeId, Object.assign({ enabled: true }, fields));
         (document.getElementById("target-value") as HTMLInputElement).value = "";
         (document.getElementById("target-label") as HTMLInputElement).value = "";
         (document.getElementById("target-version") as HTMLInputElement).value = "";
         var s = await WatchAPI.getScope(scopeId);
         await _loadAndRenderTargets(s);
-        showStatus(t("targets.added"), "ok");
+        showStatus(t(editing ? "targets.updated" : "targets.added"), "ok");
     } catch(e: any) {
         showStatus(e.message || t("error.generic"), "err");
     }
@@ -699,14 +1065,55 @@ async function saveScope(id: string | null): Promise<void> {
     var name = ((document.getElementById("scope-name") as HTMLInputElement).value || "").trim();
     var description = ((document.getElementById("scope-description") as HTMLTextAreaElement).value || "").trim();
     if (!name) { showStatus(t("scopes.error.name_required"), "err"); return; }
+    var kindEl = document.getElementById("scope-kind") as HTMLInputElement | null;
+    var kind = (kindEl && kindEl.value) || "vuln";
+    var payload: Record<string, unknown> = { name: name, description: description };
+    if (!id) payload.kind = kind;
+    // Each kind sends its own fields only.
+    var fields = kind === "threat" ? _threatDigestFields() : _vulnDigestFields(id);
+    if (!fields) return;
+    Object.assign(payload, fields);
+    var contextChanged = false;
+    if (kind === "contextual") {
+        // Sent only when editable: a read-only context stays as stored.
+        var vContextEl = document.getElementById("scope-vuln-context") as HTMLTextAreaElement | null;
+        if (vContextEl && !vContextEl.readOnly) {
+            payload.vuln_context = vContextEl.value.trim();
+            contextChanged = vContextEl.value.trim() !== (vContextEl.defaultValue || "").trim();
+        }
+    }
+    try {
+        var saved: any;
+        if (id) {
+            saved = await WatchAPI.updateScope(id, payload);
+            showStatus(t("scopes.saved"), "ok");
+        } else {
+            saved = await WatchAPI.createScope(payload);
+            showStatus(t("scopes.created"), "ok");
+        }
+        _closeModal();
+        await _renderScopes(document.getElementById("content")!);
+        // A new or changed context: derive its technologies at once, in the
+        // background; the list is already up to date.
+        if (kind === "contextual" && contextChanged && payload.vuln_context && saved && saved.id) {
+            await extractContextProducts(saved.id);
+        }
+    } catch(e: any) {
+        showStatus(e.message || t("error.generic"), "err");
+    }
+}
+
+/** Vulnerability digest fields (vulnerability and contextual watches), or
+ *  null after reporting an invalid value. */
+function _vulnDigestFields(id: string | null): Record<string, unknown> | null {
     var enabledEl = document.getElementById("scope-digest-enabled") as HTMLInputElement | null;
     var hourEl = document.getElementById("scope-digest-hour") as HTMLInputElement | null;
     var minEl = document.getElementById("scope-digest-minute") as HTMLInputElement | null;
     var tzEl = document.getElementById("scope-digest-tz") as HTMLInputElement | null;
     var hour = parseInt((hourEl && hourEl.value) as string, 10);
     var minute = parseInt((minEl && minEl.value) as string, 10);
-    if (isNaN(hour) || hour < 0 || hour > 23) { showStatus(t("scopes.error.digest_hour"), "err"); return; }
-    if (isNaN(minute) || minute < 0 || minute > 59) { showStatus(t("scopes.error.digest_minute"), "err"); return; }
+    if (isNaN(hour) || hour < 0 || hour > 23) { showStatus(t("scopes.error.digest_hour"), "err"); return null; }
+    if (isNaN(minute) || minute < 0 || minute > 59) { showStatus(t("scopes.error.digest_minute"), "err"); return null; }
     // ── Thresholds (per-scope, OR semantics) ────────────────────
     var sevEl = document.getElementById("scope-severity-min") as HTMLSelectElement | null;
     var kevEl = document.getElementById("scope-include-kev") as HTMLInputElement | null;
@@ -724,11 +1131,25 @@ async function saveScope(id: string | null): Promise<void> {
     var cvssVal = cvssRaw === "" ? emptySentinel : parseFloat(cvssRaw);
     var epssVal = epssRaw === "" ? emptySentinel : parseFloat(epssRaw);
     if (cvssRaw !== "" && (isNaN(cvssVal!) || cvssVal! < 0 || cvssVal! > 10)) {
-        showStatus(t("scopes.error.cvss_min"), "err"); return;
+        showStatus(t("scopes.error.cvss_min"), "err"); return null;
     }
     if (epssRaw !== "" && (isNaN(epssVal!) || epssVal! < 0 || epssVal! > 1)) {
-        showStatus(t("scopes.error.epss_min"), "err"); return;
+        showStatus(t("scopes.error.epss_min"), "err"); return null;
     }
+    return {
+        digest_enabled: !!(enabledEl && enabledEl.checked),
+        digest_hour: hour,
+        digest_minute: minute,
+        digest_timezone: (tzEl && tzEl.value || "Europe/Paris").trim(),
+        digest_severity_min: (sevEl && sevEl.value) || "critical",
+        digest_include_kev: !!(kevEl && kevEl.checked),
+        digest_cvss_min: cvssVal,
+        digest_epss_min: epssVal,
+    };
+}
+
+/** Threat digest fields, or null after reporting an invalid value. */
+function _threatDigestFields(): Record<string, unknown> | null {
     // ── Threat digest cadence + free-form prompt + search window ──
     var tdEnEl = document.getElementById("scope-threat-digest-enabled") as HTMLInputElement | null;
     var tdFreqEl = document.getElementById("scope-threat-digest-frequency") as HTMLSelectElement | null;
@@ -740,23 +1161,13 @@ async function saveScope(id: string | null): Promise<void> {
     var tdWindowDaysEl = document.getElementById("scope-threat-window-days") as HTMLInputElement | null;
     var tdHour = parseInt((tdHourEl && tdHourEl.value) as string, 10);
     var tdMin = parseInt((tdMinEl && tdMinEl.value) as string, 10);
-    if (isNaN(tdHour) || tdHour < 0 || tdHour > 23) { showStatus(t("scopes.error.digest_hour"), "err"); return; }
-    if (isNaN(tdMin) || tdMin < 0 || tdMin > 59) { showStatus(t("scopes.error.digest_minute"), "err"); return; }
+    if (isNaN(tdHour) || tdHour < 0 || tdHour > 23) { showStatus(t("scopes.error.digest_hour"), "err"); return null; }
+    if (isNaN(tdMin) || tdMin < 0 || tdMin > 59) { showStatus(t("scopes.error.digest_minute"), "err"); return null; }
     var tdWindowDays = parseInt((tdWindowDaysEl && tdWindowDaysEl.value) || "7", 10);
     if (isNaN(tdWindowDays) || tdWindowDays < 1 || tdWindowDays > 30) {
-        showStatus(t("scopes.error.threat_window_days"), "err"); return;
+        showStatus(t("scopes.error.threat_window_days"), "err"); return null;
     }
-    var payload = {
-        name: name,
-        description: description,
-        digest_enabled: !!(enabledEl && enabledEl.checked),
-        digest_hour: hour,
-        digest_minute: minute,
-        digest_timezone: (tzEl && tzEl.value || "Europe/Paris").trim(),
-        digest_severity_min: (sevEl && sevEl.value) || "critical",
-        digest_include_kev: !!(kevEl && kevEl.checked),
-        digest_cvss_min: cvssVal,
-        digest_epss_min: epssVal,
+    return {
         threat_digest_enabled: !!(tdEnEl && tdEnEl.checked),
         threat_digest_frequency: (tdFreqEl && tdFreqEl.value) || "weekly",
         threat_digest_weekday: parseInt((tdWdayEl && tdWdayEl.value) || "0", 10),
@@ -766,19 +1177,6 @@ async function saveScope(id: string | null): Promise<void> {
         threat_prompt: (tdPromptEl && tdPromptEl.value || "").trim(),
         threat_search_window_days: tdWindowDays,
     };
-    try {
-        if (id) {
-            await WatchAPI.updateScope(id, payload);
-            showStatus(t("scopes.saved"), "ok");
-        } else {
-            await WatchAPI.createScope(payload);
-            showStatus(t("scopes.created"), "ok");
-        }
-        _closeModal();
-        await _renderScopes(document.getElementById("content")!);
-    } catch(e: any) {
-        showStatus(e.message || t("error.generic"), "err");
-    }
 }
 
 async function confirmDeleteScope(id: string): Promise<void> {
@@ -888,7 +1286,7 @@ function _boot(): void {
 // ALERTS PANEL (Phase 3)
 // ═══════════════════════════════════════════════════════════════
 
-var _alertFilters: WatchAlertFilters = { severity: "", status: "", source: "", scope_id: "", kev_only: false, q: "" };
+var _alertFilters: WatchAlertFilters = { severity: "", status: "", source: "", scope_id: "", context_impact: "", kev_only: false, q: "" };
 var _alertSearchTimer: ReturnType<typeof setTimeout> | null = null;
 var _alertsCache: WatchAlert[] = [];
 
@@ -941,6 +1339,16 @@ async function _renderAlerts(c: HTMLElement): Promise<void> {
         h += '<option value="' + esc(sc.id) + '"' + (_alertFilters.scope_id === sc.id ? ' selected' : '') + '>' + esc(sc.name) + '</option>';
     });
     h +=     '</select>';
+    // Contextual impact: only when a contextual watch judges alerts.
+    if (_scopes.some(function(sc) { return sc.kind === "contextual"; })) {
+        h +=   '<select data-change="setAlertFilter" data-args=\'["context_impact"]\' data-pass-value="true" class="ct-filter">';
+        h +=     '<option value="">' + esc(t("alerts.filter.context_impact_all")) + '</option>';
+        ["high","to_verify","medium","low","not_applicable"].forEach(function(s) {
+            h += '<option value="' + s + '"' + (_alertFilters.context_impact === s ? ' selected' : '') + '>' + esc(t("alerts.context.impact." + s)) + '</option>';
+        });
+        h +=     '<option value="unjudged"' + (_alertFilters.context_impact === "unjudged" ? ' selected' : '') + '>' + esc(t("alerts.filter.context_unjudged")) + '</option>';
+        h +=   '</select>';
+    }
     h +=     '<label class="ct-text-meta ct-flex ct-items-center ct-gap-1"><input type="checkbox" data-change="setAlertKev" data-pass-checked="true"' + (_alertFilters.kev_only ? ' checked' : '') + '> ' + esc(t("alerts.filter.kev_only")) + '</label>';
     h +=   '</div>';
     h += '</div>';
@@ -961,6 +1369,7 @@ async function _refreshAlertsRows(): Promise<void> {
             status: _alertFilters.status,
             source: _alertFilters.source,
             scope_id: _alertFilters.scope_id,
+            context_impact: _alertFilters.context_impact,
             kev_only: _alertFilters.kev_only ? "true" : "",
             search: _alertFilters.q || ""
         }) || [];
@@ -976,6 +1385,9 @@ async function _refreshAlertsRows(): Promise<void> {
         return;
     }
 
+    // Judged by a contextual watch (src/context_triage.py): the list comes
+    // sorted by that verdict, shown in a column of its own.
+    var withImpact = rows.some(function(a) { return !!a.context_impact; });
     var h = '<table class="table">';
     h += '<thead><tr class="ct-bg-alt">';
     h +=   '<th class="ct-bulk-col" style="padding:var(--ct-s2);width:32px">'
@@ -985,6 +1397,7 @@ async function _refreshAlertsRows(): Promise<void> {
     h +=   '<th class="ct-ta-l ct-p-2">' + esc(t("alerts.col.source")) + '</th>';
     h +=   '<th class="ct-ta-l ct-p-2">' + esc(t("alerts.col.id")) + '</th>';
     h +=   '<th class="ct-ta-l ct-p-2">' + esc(t("alerts.col.title")) + '</th>';
+    if (withImpact) h += '<th class="ct-ta-c ct-p-2">' + esc(t("alerts.col.context_impact")) + '</th>';
     h +=   '<th class="ct-ta-c ct-p-2">' + esc(t("alerts.col.severity")) + '</th>';
     h +=   '<th class="ct-ta-c ct-p-2">CVSS</th>';
     h +=   '<th class="ct-ta-c ct-p-2">KEV</th>';
@@ -1007,12 +1420,15 @@ async function _refreshAlertsRows(): Promise<void> {
         h += '<td class="ct-p-2">' + esc(a.source) + '</td>';
         h += '<td class="ct-p-2 ct-mono ct-text-meta">' + esc(a.external_id) + '</td>';
         h += '<td style="padding:var(--ct-s2);max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(a.title) + '">' + esc(a.title) + '</td>';
+        if (withImpact) h += '<td class="ct-p-2 ct-ta-c">' + _impactBadge(a.context_impact || "") + '</td>';
         h += '<td class="ct-p-2 ct-ta-c">' + _sevBadge(a.severity) + '</td>';
         h += '<td class="ct-p-2 ct-ta-c">' + (a.cvss_score != null ? esc(a.cvss_score.toFixed(1)) : "—") + '</td>';
         h += '<td class="ct-p-2 ct-ta-c">' + (a.kev_listed ? '<span class="ct-text-critical ct-bold">!</span>' : "") + '</td>';
         h += '<td class="ct-p-2 ct-text-meta ct-ink-1">' + esc(scopeList) + '</td>';
         h += '<td class="ct-p-2 ct-text-meta ct-muted">' + esc(_fmtDate(a.published_at || a.ingested_at)) + '</td>';
-        h += '<td class="ct-p-2 ct-text-meta">' + esc(t("alerts.status." + (a.status || "new"))) + '</td>';
+        h += '<td class="ct-p-2 ct-text-meta">' + esc(t("alerts.status." + (a.status || "new")))
+          +    (a.auto_closed_by ? ' <span class="ct-badge" data-tone="neutral" title="' + esc(t("alerts.auto_closed_hint")) + '">' + esc(t("alerts.auto_closed")) + '</span>' : '')
+          +  '</td>';
         h += '</tr>';
     });
     h += '</tbody></table>';
@@ -1117,6 +1533,15 @@ async function openAlertDetail(alertId: string): Promise<void> {
     try { analysis = await WatchAPI.getAlertAnalysis(alertId); } catch (e: any) {}
     window._currentAlertId = alertId;
     window._currentAnalysis = analysis;
+    // Contextual analyses: one per scope that matched the alert and
+    // describes its implementation context (null until generated).
+    var contextScopes: string[] = a.context_scope_ids || [];
+    var contextAnalyses: Record<string, WatchAnalysis | null> = {};
+    await Promise.all(contextScopes.map(async function(sid: string) {
+        try { contextAnalyses[sid] = await WatchAPI.getAlertAnalysis(alertId, sid); }
+        catch (e: any) { contextAnalyses[sid] = null; }
+    }));
+    window._currentContextAnalyses = contextAnalyses;
     var h = '';
     h += '<div class="ct-mb-2 ct-flex ct-items-center ct-gap-2 ct-row-wrap">';
     h +=   _sevBadge(a.severity);
@@ -1173,6 +1598,11 @@ async function openAlertDetail(alertId: string): Promise<void> {
         h += '<div class="ct-muted">' + esc(t("alerts.detail.no_analysis")) + '</div>';
     }
     h += '</div>';
+    contextScopes.forEach(function(sid: string) {
+        var scopeName = "";
+        (a.matches || []).forEach(function(m: any) { if (m.scope_id === sid) scopeName = m.scope_name; });
+        h += _contextAnalysisBlock(sid, scopeName, contextAnalyses[sid]);
+    });
 
     if (a.references_json && a.references_json.length) {
         h += '<div style="margin:var(--ct-s2) 0;font-weight:600">' + esc(t("alerts.detail.references")) + '</div>';
@@ -1190,7 +1620,34 @@ async function openAlertDetail(alertId: string): Promise<void> {
         h += '<option value="' + s + '"' + (a.status === s ? ' selected' : '') + '>' + esc(t("alerts.status." + s)) + '</option>';
     });
     h += '</select>';
+    if (a.auto_closed_by) {
+        // Dismissed by the analysis, not by the user: say so, and by which watch.
+        var byScope = (a.matches || []).filter(function(m: WatchAlertMatch) { return m.scope_id === a.auto_closed_by; })[0];
+        h += '<div class="ct-text-meta ct-muted ct-mt-1 ct-mb-1">'
+          +    esc(t("alerts.detail.auto_closed").replace("{scope}", byScope ? byScope.scope_name : ""))
+          +  '</div>';
+    }
     h += '<textarea id="alert-status-note" placeholder="' + esc(t("alerts.detail.note_ph")) + '" style="width:100%;height:80px;margin-top:var(--ct-s2);padding:var(--ct-s2);font-family:inherit">' + esc(a.note || "") + '</textarea>';
+    // The note may hold a fact about the environment: the AI proposes it as a
+    // finding of a contextual watch the user manages, to edit before saving.
+    var findingScopes = _watchCanUseAi() ? (a.context_scope_ids || []).filter(function(sid: string) {
+        return _scopes.some(function(sc) { return sc.id === sid && !!sc.is_owner; });
+    }) : [];
+    if (findingScopes.length) {
+        h += '<div class="ct-flex ct-items-center ct-gap-2 ct-row-wrap ct-mt-1 ct-text-meta">';
+        h +=   '<label class="ct-flex ct-items-center ct-gap-1 ct-clickable"><input type="checkbox" id="alert-finding-propose"> ' + esc(t("findings.propose_label")) + '</label>';
+        if (findingScopes.length > 1) {
+            h += '<select id="alert-finding-scope" class="ct-select">';
+            findingScopes.forEach(function(sid: string) {
+                var sc = _scopes.filter(function(x) { return x.id === sid; })[0];
+                h += '<option value="' + esc(sid) + '">' + esc(sc ? sc.name : sid) + '</option>';
+            });
+            h += '</select>';
+        } else {
+            h += '<input type="hidden" id="alert-finding-scope" value="' + esc(findingScopes[0]) + '">';
+        }
+        h += '</div>';
+    }
 
     ct_modal.open({
         title: esc(a.source) + ":" + esc(a.external_id),
@@ -1201,11 +1658,14 @@ async function openAlertDetail(alertId: string): Promise<void> {
             { id: "save", label: t("misc.save"), primary: true, result: function() {
                 var status = (document.getElementById("alert-status-sel") as HTMLSelectElement).value;
                 var note = (document.getElementById("alert-status-note") as HTMLTextAreaElement).value;
-                return { status: status, note: note };
+                var propose = document.getElementById("alert-finding-propose") as HTMLInputElement | null;
+                var fscope = document.getElementById("alert-finding-scope") as HTMLInputElement | HTMLSelectElement | null;
+                return { status: status, note: note,
+                         findingScope: propose && propose.checked && fscope ? fscope.value : "" };
             }}
         ]
     }).then(async function(raw) {
-        var res = raw as { status: string; note: string } | null;
+        var res = raw as { status: string; note: string; findingScope: string } | null;
         if (!res) return;
         try {
             await WatchAPI.setAlertStatus(a.id, { status: res.status, note: res.note });
@@ -1213,10 +1673,50 @@ async function openAlertDetail(alertId: string): Promise<void> {
             _render();
         } catch (e: any) {
             showStatus(e.message || t("error.generic"), "error");
+            return;
         }
+        if (res.findingScope && res.note.trim()) _proposeFinding(a, res.findingScope, res.note.trim());
     });
     // Fire SBOM impact lookup after modal is in DOM.
     _fillSbomImpact(alertId);
+}
+
+/** Ask the AI for the finding a triage note holds, show it editable, and
+ *  save it to the watch only on the user's word. */
+async function _proposeFinding(a: WatchAlert, scopeId: string, note: string): Promise<void> {
+    var sc = _scopes.filter(function(x) { return x.id === scopeId; })[0];
+    var body = '<div class="ct-text-meta ct-muted ct-mb-2">' + esc(t("findings.proposal_hint").replace("{scope}", sc ? sc.name : "")) + '</div>';
+    body += '<div id="finding-proposal-state" class="ct-text-meta ct-muted ct-mb-1">' + esc(t("findings.proposal_pending")) + '</div>';
+    body += '<textarea id="finding-proposal" rows="4" maxlength="2000" disabled class="ct-journal-body ct-py-2 ct-px-2 ct-bordered ct-r-md ct-font-inherit ct-text-meta ct-resize-y ct-box"></textarea>';
+    var closed = ct_modal.open({
+        title: t("findings.proposal_title"),
+        body: body,
+        buttons: [
+            { id: "cancel", label: t("findings.ignore") },
+            { id: "save", label: t("findings.save"), primary: true, result: function() {
+                var area = document.getElementById("finding-proposal") as HTMLTextAreaElement | null;
+                return area ? area.value.trim() : "";
+            }}
+        ]
+    });
+    try {
+        var out = await WatchAPI.proposeFinding(scopeId, { alert_id: a.id, note: note });
+        var area = document.getElementById("finding-proposal") as HTMLTextAreaElement | null;
+        var state = document.getElementById("finding-proposal-state");
+        if (area) { area.value = out.text || ""; area.disabled = false; area.focus(); }
+        if (state) state.textContent = out.text ? t("findings.proposal_ready") : t("findings.proposal_nothing");
+    } catch (e: any) {
+        var st = document.getElementById("finding-proposal-state");
+        var ar = document.getElementById("finding-proposal") as HTMLTextAreaElement | null;
+        if (st) { st.textContent = e.message || t("error.generic"); st.classList.add("ct-text-critical"); }
+        if (ar) ar.disabled = false;
+    }
+    var text = await closed as string | null;
+    if (!text || text.length < 3) return;
+    try {
+        await WatchAPI.createFinding(scopeId, { text: text, alert_id: a.id });
+        showStatus(t("findings.saved"), "ok");
+    } catch (e: any) { showStatus(e.message || t("error.generic"), "err"); }
 }
 
 async function _fillSbomImpact(alertId: string): Promise<void> {
@@ -1282,13 +1782,137 @@ async function _fillSbomImpact(alertId: string): Promise<void> {
     body.innerHTML = h;
 }
 
+/** The contextual impact as a badge; "" when no contextual watch judged it. */
+function _impactBadge(impact: string): string {
+    if (!impact) return '<span class="ct-muted">—</span>';
+    return '<span class="ct-badge" data-tone="' + esc(_IMPACT_TONES[impact] || "neutral") + '">' + esc(t("alerts.context.impact." + impact)) + '</span>';
+}
+
+var _IMPACT_TONES: Record<string, string> = {
+    high: "critical", medium: "medium", low: "low", not_applicable: "neutral", to_verify: "info"
+};
+
+/** The contextual analysis of the open alert in one scope: verdict,
+ *  justification, mitigation, deadline or check to run, and the way to
+ *  close the alert with that justification when no action is needed. */
+/** Labels of the sections of an analysis (i18n keys). */
+var _ANALYSIS_LABELS: Record<string, string> = {
+    executive_summary: "alerts.detail.exec_summary",
+    technical_detail: "alerts.detail.technical",
+    exploitation_status: "alerts.detail.exploit",
+    affected_components: "alerts.detail.affected",
+    business_impact: "alerts.detail.impact",
+    confidence: "alerts.detail.confidence"
+};
+
+function _contextAnalysisBlock(scopeId: string, scopeName: string, analysis: WatchAnalysis | null): string {
+    var canAi = _watchCanUseAi();
+    var h = '<div class="ct-mt-3 ct-mb-1 ct-flex ct-items-center ct-justify-between ct-gap-2">';
+    h +=   '<div class="ct-strong">' + esc(t("alerts.detail.context_title").replace("{scope}", scopeName)) + '</div>';
+    if (canAi) {
+        h += '<button class="ct-btn ct-text-meta" data-click="runContextAnalysis" data-args=\'' + _da(scopeId) + '\'>' + esc(analysis ? t("alerts.detail.analyze_refresh") : t("alerts.detail.context_analyze")) + '</button>';
+    }
+    h += '</div>';
+    h += '<div id="alert-context-' + esc(scopeId) + '" class="ct-bg-alt ct-bordered ct-r-sm ct-p-2 ct-minh-40 ct-text-data">';
+    var sec = (analysis && analysis.sections) || null;
+    if (!sec) {
+        h += '<div class="ct-muted">' + esc(t(canAi ? "alerts.detail.context_none" : "alerts.detail.context_none_no_ai")) + '</div>';
+        return h + '</div>';
+    }
+    var impact = sec.contextual_impact || "to_verify";
+    var decision = sec.decision || "to_verify";
+    h += '<div class="ct-mb-1 ct-flex ct-items-center ct-gap-2 ct-row-wrap">';
+    h +=   '<span class="ct-muted ct-strong">' + esc(t("alerts.detail.context_impact")) + ':</span>';
+    h +=   '<span class="ct-badge" data-tone="' + esc(_IMPACT_TONES[impact] || "neutral") + '">' + esc(t("alerts.context.impact." + impact)) + '</span>';
+    h +=   '<span class="ct-muted ct-strong">' + esc(t("alerts.detail.context_decision")) + ':</span>';
+    h +=   '<span class="ct-strong">' + esc(t("alerts.context.decision." + decision)) + '</span>';
+    h += '</div>';
+    var rows: [string, string][] = [
+        ["justification", t("alerts.detail.context_justification")],
+        ["mitigation", t("alerts.detail.context_mitigation")],
+        ["deadline", t("alerts.detail.context_deadline")],
+        ["verification", t("alerts.detail.context_verification")],
+        ["recommended_actions", t("alerts.detail.actions")]
+    ];
+    rows.forEach(function(r) {
+        var v = sec![r[0]] || "";
+        if (!v || v.toLowerCase() === "unknown") return;
+        h += '<div class="ct-mb-1"><span class="ct-muted ct-strong">' + esc(r[1]) + ':</span> ' + esc(v) + '</div>';
+    });
+    // The rest of the analysis the verdict stands on.
+    var details = ["executive_summary", "technical_detail", "exploitation_status", "affected_components",
+                   "business_impact", "confidence"].filter(function(k) {
+        var v = sec![k] || ""; return !!v && v.toLowerCase() !== "unknown";
+    });
+    if (details.length) {
+        h += '<details class="ct-mt-2"><summary class="ct-clickable ct-strong">' + esc(t("alerts.detail.context_full")) + '</summary>';
+        details.forEach(function(k) {
+            h += '<div class="ct-mt-1"><span class="ct-muted ct-strong">' + esc(t(_ANALYSIS_LABELS[k])) + ':</span> ' + esc(sec![k]) + '</div>';
+        });
+        h += '</details>';
+    }
+    h += '<div class="ct-mt-2 ct-muted ct-text-meta">' + esc(analysis!.provider || "") + ' / ' + esc(analysis!.model || "") + ' — ' + esc(_fmtDate(analysis!.generated_at || "")) + '</div>';
+    if (analysis!.stale) {
+        h += '<div class="ct-mt-1 ct-text-label ct-text-high-ink">' + esc(t("alerts.detail.context_stale")) + '</div>';
+    }
+    if (decision === "no_action" && sec.justification && !analysis!.stale) {
+        h += '<div id="alert-close-' + esc(scopeId) + '" class="ct-mt-2">';
+        h +=   '<button class="ct-btn ct-text-meta" data-click="openCloseWithJustification" data-args=\'' + _da(scopeId) + '\'>' + esc(t("alerts.detail.close_with_justification")) + '</button>';
+        h += '</div>';
+    }
+    return h + '</div>';
+}
+
+async function runContextAnalysis(scopeId: string): Promise<void> {
+    var alertId = window._currentAlertId;
+    if (!alertId) return;
+    var body = document.getElementById("alert-context-" + scopeId);
+    if (body) body.innerHTML = '<div class="ct-muted">' + esc(t("alerts.detail.analyze_pending")) + '</div>';
+    try {
+        await WatchAPI.analyzeAlert(alertId, scopeId, !!(window._currentContextAnalyses || {})[scopeId]);
+        ct_modal.close();
+        openAlertDetail(alertId);
+    } catch (e: any) {
+        if (body) body.innerHTML = '<div class="ct-text-critical">' + esc(e.message || t("error.generic")) + '</div>';
+    }
+}
+
+/** Swap the close button for the justification, editable, and a confirm. */
+function openCloseWithJustification(scopeId: string): void {
+    var box = document.getElementById("alert-close-" + scopeId);
+    var analysis = (window._currentContextAnalyses || {})[scopeId];
+    if (!box || !analysis || !analysis.sections) return;
+    var h = '<label class="ct-block ct-text-meta ct-ink-1 ct-mb-1" for="alert-close-note-' + esc(scopeId) + '">' + esc(t("alerts.detail.close_note_label")) + '</label>';
+    h += '<textarea id="alert-close-note-' + esc(scopeId) + '" rows="5" maxlength="5000" class="ct-journal-body ct-py-2 ct-px-2 ct-bordered ct-r-md ct-font-inherit ct-text-meta ct-resize-y ct-box">' + esc(analysis.sections.justification || "") + '</textarea>';
+    h += '<div class="ct-mt-2 ct-flex ct-gap-2">';
+    h +=   '<button class="ct-btn" data-variant="primary" data-size="xs" data-click="confirmCloseWithJustification" data-args=\'' + _da(scopeId) + '\'>' + esc(t("alerts.detail.close_confirm")) + '</button>';
+    h += '</div>';
+    box.innerHTML = h;
+}
+
+async function confirmCloseWithJustification(scopeId: string): Promise<void> {
+    var alertId = window._currentAlertId;
+    var el = document.getElementById("alert-close-note-" + scopeId) as HTMLTextAreaElement | null;
+    if (!alertId || !el) return;
+    var note = el.value.trim();
+    if (!note) { showStatus(t("alerts.detail.close_note_required"), "error"); return; }
+    try {
+        await WatchAPI.setAlertStatus(alertId, { status: "dismissed", note: note, from_analysis: true, analysis_scope_id: scopeId });
+        showStatus(t("alerts.detail.closed"), "success");
+        ct_modal.close();
+        _render();
+    } catch (e: any) {
+        showStatus(e.message || t("error.generic"), "error");
+    }
+}
+
 async function runAlertAnalysis(): Promise<void> {
     var alertId = window._currentAlertId;
     if (!alertId) return;
     var body = document.getElementById("alert-analysis-body");
     if (body) body.innerHTML = '<div class="ct-muted">' + esc(t("alerts.detail.analyze_pending")) + '</div>';
     try {
-        var analysis = await WatchAPI.analyzeAlert(alertId);
+        var analysis = await WatchAPI.analyzeAlert(alertId, undefined, !!window._currentAnalysis);
         // Re-render the modal to surface the new analysis cleanly.
         ct_modal.close();
         openAlertDetail(alertId);

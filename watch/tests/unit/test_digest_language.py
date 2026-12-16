@@ -235,19 +235,21 @@ def test_the_analyses_of_a_digest_are_asked_in_its_language(monkeypatch, languag
     assert list(analyses) == [group.primary.id]
 
 
-@pytest.mark.parametrize("language, body, asked_for", [
-    ("en", "Critical vulnerabilities (1)", ["en"]),
-    ("fr", "Vulnérabilités critiques (1)", ["fr"]),
+@pytest.mark.parametrize("language, vuln, threat", [
+    ("en", "Critical vulnerabilities (1)", "Threat watch"),
+    ("fr", "Vulnérabilités critiques (1)", "Veille menaces"),
 ])
-def test_the_preview_shows_the_digest_in_the_language_of_the_module(monkeypatch, language, body, asked_for):
+def test_the_preview_shows_the_digest_in_the_language_of_the_module(monkeypatch, language, vuln, threat):
+    """Each watch shows its own section, in the language of the module."""
     from src.routes import digest as route
 
-    scope = SimpleNamespace(id=uuid.uuid4(), name="MedSecure",
-                            threat_prompt="Medical devices, hosted in France")
+    threats = SimpleNamespace(id=uuid.uuid4(), name="MedSecure threats", kind="threat",
+                              threat_prompt="Medical devices, hosted in France")
+    vulns = SimpleNamespace(id=uuid.uuid4(), name="MedSecure vulnerabilities", kind="vuln", threat_prompt="")
     asked = []
 
     async def user_scopes(*_args):
-        return [scope]
+        return [threats, vulns]
 
     async def alerts_for_scope(*_args):
         return []
@@ -264,5 +266,7 @@ def test_the_preview_shows_the_digest_in_the_language_of_the_module(monkeypatch,
     monkeypatch.setattr(route, "_check_ai_access", lambda _user: None)
     monkeypatch.setattr(route, "_preview_limiter", route.RateLimiter())
     page = asyncio.run(route.preview_digest(scope_id=None, user=None, db=None))
-    assert body in html.unescape(page.body.decode("utf-8"))
-    assert asked == asked_for
+    threat_page, vuln_page = html.unescape(page.body.decode("utf-8")).split("<hr/>")
+    assert threat in threat_page and "brief" in threat_page and vuln not in threat_page
+    assert vuln in vuln_page and threat not in vuln_page
+    assert asked == [language]

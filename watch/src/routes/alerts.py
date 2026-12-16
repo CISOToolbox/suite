@@ -18,9 +18,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import select, func, or_
+from sqlalchemy import case, select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.ai_proxy_common import _check_ai_access
 from src.audit import log_action
 from src.auth import get_current_user, require_identity
 from src.auth_common import sibling_module_role
@@ -59,6 +60,47 @@ async def _user_scope_ids(db: AsyncSession, user: Optional[User]) -> set[uuid.UU
     return set(owned) | set(shared)
 
 
+async def _context_scope_ids(db: AsyncSession, scope_ids: set[uuid.UUID]) -> set[uuid.UUID]:
+    """Those of ``scope_ids`` that are contextual watches with a context."""
+    if not scope_ids:
+        return set()
+    return set((await db.execute(
+        select(Scope.id).where(Scope.id.in_(scope_ids), Scope.kind == "contextual",
+                               Scope.vuln_context != "")
+    )).scalars().all())
+
+
+# Contextual impact, most pressing first, as the digest orders its cards; an
+# alert no contextual watch has judged sits between "low" and "not applicable".
+_IMPACT_RANK = {"high": 0, "to_verify": 1, "medium": 2, "low": 3, "not_applicable": 5}
+_UNJUDGED = 4
+
+
+def _impact_rank():
+    impact = AlertAnalysis.sections["contextual_impact"].as_string()
+    return case(*[(impact == k, v) for k, v in _IMPACT_RANK.items()], else_=_UNJUDGED)
+
+
+async def _context_impacts(db: AsyncSession, alert_ids: list[uuid.UUID],
+                           context_scopes: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """The most pressing contextual impact of each alert among the verdicts
+    of ``context_scopes``; absent when none judged it."""
+    if not alert_ids or not context_scopes:
+        return {}
+    rows = (await db.execute(
+        select(AlertAnalysis.alert_id, AlertAnalysis.sections).where(
+            AlertAnalysis.alert_id.in_(alert_ids), AlertAnalysis.scope_id.in_(context_scopes))
+    )).all()
+    best: dict[uuid.UUID, str] = {}
+    for alert_id, sections in rows:
+        impact = (sections or {}).get("contextual_impact", "")
+        if impact not in _IMPACT_RANK:
+            continue
+        if alert_id not in best or _IMPACT_RANK[impact] < _IMPACT_RANK[best[alert_id]]:
+            best[alert_id] = impact
+    return best
+
+
 @router.get("/alerts", response_model=list[AlertResponse])
 async def list_alerts(
     severity: Optional[str] = Query(None),
@@ -67,6 +109,9 @@ async def list_alerts(
     kev_only: bool = Query(False),
     source: Optional[str] = Query(None),
     search: Optional[str] = Query(None, max_length=200, description="Free-text search on title, summary, external_id"),
+    context_impact: Optional[str] = Query(
+        None, pattern="^(high|to_verify|medium|low|not_applicable|unjudged)$",
+        description="Most pressing contextual impact; 'unjudged' when no contextual watch judged the alert"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     user: Optional[User] = Depends(get_current_user),
@@ -108,6 +153,20 @@ async def list_alerts(
                     Alert.external_id.ilike(pat),
                 )
             )
+    # The contextual watches judge their alerts (src/context_triage.py): the
+    # most pressing verdict first, then the most recent.
+    context_scopes = await _context_scope_ids(db, visible if scope_id is None else {scope_id})
+    if context_scopes:
+        rank = (select(AlertAnalysis.alert_id, func.min(_impact_rank()).label("rank"))
+                .where(AlertAnalysis.scope_id.in_(context_scopes))
+                .group_by(AlertAnalysis.alert_id).subquery())
+        effective = func.coalesce(rank.c.rank, _UNJUDGED)
+        q = q.outerjoin(rank, rank.c.alert_id == Alert.id)
+        if context_impact:
+            q = q.where(effective == _IMPACT_RANK.get(context_impact, _UNJUDGED))
+        q = q.order_by(effective)
+    elif context_impact and context_impact != "unjudged":
+        return []           # no contextual watch: nothing judged
     q = q.order_by(Alert.published_at.desc().nullslast(), Alert.ingested_at.desc())
     q = q.offset(offset).limit(limit)
     alerts = (await db.execute(q)).scalars().all()
@@ -157,6 +216,7 @@ async def list_alerts(
             scope_name=s_name,
         ))
 
+    impacts = await _context_impacts(db, [a.id for a in alerts], context_scopes)
     out: list[AlertResponse] = []
     for a in alerts:
         st = statuses.get(a.id)
@@ -178,6 +238,8 @@ async def list_alerts(
             ingested_at=a.ingested_at,
             status=(st.status if st else "new"),
             note=(st.note if st else ""),
+            auto_closed_by=(st.auto_closed_by if st else None),
+            context_impact=impacts.get(a.id, ""),
             matches=matches_by_alert.get(a.id, []),
         )
         out.append(ar)
@@ -229,6 +291,7 @@ async def get_alert(
         scope_name=s_name,
     ) for m, t_label, t_value, t_kind, s_name in match_rows]
 
+    context_scopes = {m.scope_id for m, *_ in match_rows} & await _context_scope_ids(db, visible)
     return AlertResponse(
         id=a.id, source=a.source, external_id=a.external_id, title=a.title,
         summary=a.summary, severity=a.severity, cvss_score=a.cvss_score,
@@ -238,7 +301,10 @@ async def get_alert(
         ingested_at=a.ingested_at,
         status=(status_row.status if status_row else "new"),
         note=(status_row.note if status_row else ""),
+        auto_closed_by=(status_row.auto_closed_by if status_row else None),
+        context_impact=(await _context_impacts(db, [a.id], context_scopes)).get(a.id, ""),
         matches=matches,
+        context_scope_ids=sorted(context_scopes, key=str),
     )
 
 
@@ -284,6 +350,27 @@ async def alert_sbom_impact(
     return await sbom_impact(cve_id or None, affected)
 
 
+async def _closable_by_analysis(db: AsyncSession, user: Optional[User], alert: Alert,
+                                body: AlertStatusUpdate) -> bool:
+    """What a status flagged ``from_analysis`` stands on: a dismissal, and
+    the current contextual analysis of the alert in the named scope (a
+    contextual watch the caller sees, which matched the alert) proposing no
+    action."""
+    if body.status != "dismissed" or body.analysis_scope_id is None:
+        return False
+    from src.analysis import cached_contextual
+    try:
+        scope = await _context_scope(db, user, alert, body.analysis_scope_id)
+    except HTTPException:
+        return False
+    rows = []
+    for lang in ("en", "fr"):
+        row = await cached_contextual(db, alert, scope, lang)
+        if row is not None:
+            rows.append(row)
+    return any((r.sections or {}).get("decision") == "no_action" for r in rows)
+
+
 @router.patch("/alerts/{alert_id}/status", response_model=AlertResponse)
 async def update_alert_status(
     alert_id: uuid.UUID,
@@ -308,6 +395,9 @@ async def update_alert_status(
     if not seen:
         raise HTTPException(status_code=404, detail="alert not found")
 
+    if body.from_analysis and not await _closable_by_analysis(db, user, a, body):
+        raise HTTPException(status_code=422, detail="no current contextual analysis proposes closing this alert")
+
     # `alert_statuses.user_id` is half the primary key and a NOT NULL FK:
     # triage is inherently per-user, so this route needs a real identity.
     triager = require_identity(user)
@@ -327,10 +417,13 @@ async def update_alert_status(
         status_row.status = body.status
         status_row.note = body.note or ""
         status_row.updated_at = datetime.now(timezone.utc)
+    # Set by the user: no longer the analysis's to undo.
+    status_row.auto_closed_by = None
     await db.commit()
     await log_action(db, user, request, "alert.status",
                      target=f"{a.source}:{a.external_id}",
-                     details={"status": body.status})
+                     details={"status": body.status, "from_analysis": body.from_analysis,
+                              **({"analysis_scope_id": str(body.analysis_scope_id)} if body.from_analysis else {})})
     await db.commit()
 
     # Re-use get_alert's hydration logic for the response.
@@ -388,6 +481,7 @@ async def bulk_update_alert_status(
             row.status = body.status
             row.note = note
             row.updated_at = now
+            row.auto_closed_by = None
     await db.commit()
     await log_action(db, user, request, "alert.bulk_status",
                      target=f"{len(visible_alert_ids)} alerts",
@@ -419,33 +513,60 @@ async def _ensure_alert_visible(db: AsyncSession, user: Optional[User], alert_id
     return a
 
 
+async def _context_scope(db: AsyncSession, user: Optional[User], alert: Alert,
+                         scope_id: uuid.UUID) -> Scope:
+    """The scope a contextual analysis of ``alert`` is asked for: a
+    contextual watch with a context, visible to the account, that matched
+    the alert."""
+    scope = (await db.execute(select(Scope).where(Scope.id == scope_id))).scalar_one_or_none()
+    if (scope is None or scope.kind != "contextual" or not (scope.vuln_context or "").strip()
+            or scope.id not in await _user_scope_ids(db, user)):
+        raise HTTPException(status_code=404, detail="scope not found")
+    matched = (await db.execute(
+        select(func.count(AlertMatch.id)).where(
+            AlertMatch.alert_id == alert.id, AlertMatch.scope_id == scope.id,
+        )
+    )).scalar_one()
+    if not matched:
+        raise HTTPException(status_code=404, detail="scope not found")
+    return scope
+
+
 @router.get("/alerts/{alert_id}/analysis", response_model=AlertAnalysisResponse | None)
 async def get_alert_analysis(
     alert_id: uuid.UUID,
     language: Optional[str] = Query(None, pattern="^(fr|en)$"),
+    scope_id: Optional[uuid.UUID] = Query(None),
     user: Optional[User] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     a = await _ensure_alert_visible(db, user, alert_id)
+    if scope_id is not None:
+        from src.analysis import cached_contextual
+        scope = await _context_scope(db, user, a, scope_id)
+        row = await cached_contextual(db, a, scope, language or "en")
+        if row is not None:
+            return AlertAnalysisResponse.model_validate(row)
+        # The verdict the alerts list sorts by, judged before the last change
+        # of the alert, context or technologies: shown, flagged stale, until
+        # the automatic analysis judges it again.
+        from src.context_triage import _latest_verdict
+        row = await _latest_verdict(db, a.id, scope.id)
+        return AlertAnalysisResponse.model_validate(row).model_copy(update={"stale": True}) if row else None
     from src.analysis import compute_alert_hash
     h = compute_alert_hash(a)
     lang = language or "en"
     # Try the requested language first; fall back to any cached row so
     # an existing EN analysis still shows up if the user toggles locale
     # before regenerating.
+    generic = (AlertAnalysis.alert_id == a.id, AlertAnalysis.scope_id.is_(None),
+               AlertAnalysis.content_hash == h)
     row = (await db.execute(
-        select(AlertAnalysis).where(
-            AlertAnalysis.alert_id == a.id,
-            AlertAnalysis.content_hash == h,
-            AlertAnalysis.language == lang,
-        )
+        select(AlertAnalysis).where(*generic, AlertAnalysis.language == lang)
     )).scalar_one_or_none()
     if row is None:
         row = (await db.execute(
-            select(AlertAnalysis).where(
-                AlertAnalysis.alert_id == a.id,
-                AlertAnalysis.content_hash == h,
-            )
+            select(AlertAnalysis).where(*generic).limit(1)
         )).scalar_one_or_none()
     if not row:
         return None
@@ -457,23 +578,35 @@ async def analyze_alert(
     alert_id: uuid.UUID,
     request: Request,
     language: Optional[str] = Query(None, pattern="^(fr|en)$"),
+    scope_id: Optional[uuid.UUID] = Query(None),
+    force: bool = Query(False),
     user: Optional[User] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     a = await _ensure_alert_visible(db, user, alert_id)
-    # AI gate: same as ai_complete — only users granted ai_enabled may
-    # trigger an LLM call. Managed-mode keys live on Pilot.
-    if user is not None and (user.ai_enabled or "").lower() != "true":
-        raise HTTPException(status_code=403, detail="AI access not granted")
+    # AI gate shared with every AI route: only administrators and accounts
+    # granted ai_enabled may trigger an LLM call. Managed-mode keys live on
+    # Pilot.
+    _check_ai_access(user)
     # English when no language is given. The frontend always passes the
     # active locale; this fallback only kicks in for API callers that omit
     # the param.
     lang = language or "en"
-    from src.analysis import generate_or_get
-    row = await generate_or_get(db, a, user, language=lang)
+    details = {"language": lang, "force": force}
+    if scope_id is not None:
+        from src.analysis import generate_or_get_contextual
+        scope = await _context_scope(db, user, a, scope_id)
+        row = await generate_or_get_contextual(db, a, scope, user, force=force, language=lang)
+        details["scope_id"] = str(scope.id)
+        # The verdict may close the alert, or reopen one closed automatically.
+        from src.context_triage import settle_statuses
+        await settle_statuses(db, a)
+    else:
+        from src.analysis import generate_or_get
+        row = await generate_or_get(db, a, user, force=force, language=lang)
     await log_action(db, user, request, "alert.analyze",
                      target=f"{a.source}:{a.external_id}",
-                     details={"provider": row.provider, "model": row.model, "language": lang})
+                     details={"provider": row.provider, "model": row.model, **details})
     await db.commit()
     return AlertAnalysisResponse.model_validate(row)
 
