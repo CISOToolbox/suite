@@ -21,8 +21,8 @@
         <div class="toolbar-dropdown" id="io-menu">
             <div class="toolbar-dropdown-item" data-click="_menuAction" data-args='["openFile"]' data-i18n="menu_open">Open</div>
             <div class="toolbar-dropdown-item" data-click="_menuAction" data-args='["saveJSON"]' data-i18n="menu_save_as">Save as</div>
-            <div class="toolbar-dropdown-sep"></div>
-            <div class="toolbar-dropdown-item" data-click="_menuAction" data-args='["doraOpenExportModal"]' data-i18n="menu_dora_export">DORA RoI export</div>
+            <div class="toolbar-dropdown-sep" data-dora-feature></div>
+            <div class="toolbar-dropdown-item" data-dora-feature data-click="_menuAction" data-args='["doraOpenExportModal"]' data-i18n="menu_dora_export">DORA RoI export</div>
         </div>
     </div>
     <span class="ct-spacer"></span>
@@ -49,7 +49,7 @@
       <button class="ct-rail-item" data-click="selectPanel" data-args='["documents"]'><span class="ct-rail-item-label" data-i18n="nav.documents">Documents</span></button>
       <button class="ct-rail-item" data-click="selectPanel" data-args='["nonconformities"]'><span class="ct-rail-item-label" data-i18n="nav.nonconformities">Non-conformities</span></button>
       <button class="ct-rail-item" data-click="selectPanel" data-args='["templates"]'><span class="ct-rail-item-label" data-i18n="nav.templates">Assessment templates</span></button>
-      <button class="ct-rail-item" data-click="selectPanel" data-args='["dora"]'><span class="ct-rail-item-label" data-i18n="nav.dora">DORA Register</span></button>
+      <button class="ct-rail-item" data-dora-feature data-click="selectPanel" data-args='["dora"]'><span class="ct-rail-item-label" data-i18n="nav.dora">DORA Register</span></button>
     </div>
 
     <div class="ct-rail-section">
@@ -80,7 +80,7 @@
 <div class="help-tabs">
     <div class="help-tab active" id="help-tab-methodo" data-click="switchHelpTab" data-args='["methodo"]' data-i18n="tprm.help.tab_methodo">TPRM Methodology</div>
     <div class="help-tab" id="help-tab-usage" data-click="switchHelpTab" data-args='["usage"]' data-i18n="tprm.help.tab_usage">How to use the application</div>
-    <div class="help-tab" id="help-tab-dora" data-click="switchHelpTab" data-args='["dora"]' data-i18n="tprm.help.tab_dora">DORA Register (RoI)</div>
+    <div class="help-tab" data-dora-feature id="help-tab-dora" data-click="switchHelpTab" data-args='["dora"]' data-i18n="tprm.help.tab_dora">DORA Register (RoI)</div>
 </div>
 
 <!-- Methodology tab -->
