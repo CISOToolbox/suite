@@ -164,6 +164,12 @@ function renderPanel() {
             }
             break;
         case "dora":
+            if (!_isDoraEnabled()) {
+                _panel = "dashboard";
+                _updateSidebarAccordion("dashboard");
+                c.innerHTML = renderDashboard();
+                break;
+            }
             if (typeof renderDoraPanel === "function") {
                 c.innerHTML = '<div id="dora-root"></div>';
                 renderDoraPanel(document.getElementById("dora-root"));
@@ -818,8 +824,11 @@ function renderSubcontractorList() {
     return h;
 }
 function renderVendorList() {
+    var doraOn = _isDoraEnabled();
+    if (!doraOn)
+        _vendorListTab = "vendors";
     // Lazy-load the DORA tree so we can show DORA badges on vendor cards.
-    if (window.DoraData && !window.DoraData.getTree()) {
+    if (doraOn && window.DoraData && !window.DoraData.getTree()) {
         window.DoraData.ensureLoaded(function (tree) {
             if (tree)
                 _renderKeepingFocus(renderPanel); // re-render once the tree is ready, typing kept
@@ -844,6 +853,10 @@ function renderVendorList() {
     tabsH += _mkTab("vendors", t("vendor.tab_vendors"), _vendorCount);
     tabsH += _mkTab("subcontractors", t("vendor.tab_subcontractors"), _subCount);
     tabsH += '</div>';
+    // Without DORA the subcontractors (DORA global identities) are gone, and
+    // a bar with a single tab says nothing.
+    if (!doraOn)
+        tabsH = "";
     if (_vendorListTab === "subcontractors") {
         return tabsH + renderSubcontractorList();
     }
@@ -919,7 +932,7 @@ function renderVendorList() {
             metrics.push('<span style="color:' + rdColor + '">' + esc(reviewDate) + '</span>');
         }
         // DORA badges (arrangement count, RoI incompleteness)
-        if (window.DoraData && window.DoraData.getTree()) {
+        if (_isDoraEnabled() && window.DoraData && window.DoraData.getTree()) {
             var arrs = window.DoraData.arrangementsForVendor(v.id);
             if (arrs.length > 0) {
                 var critN = arrs.filter(function (a) { return a.is_critical_function_support; }).length;
@@ -1011,7 +1024,9 @@ function renderVendorDetail() {
     h += '</div>';
     // Tabs
     h += '<div class="vendor-tabs">';
-    ["info", "risks", "assessments", "documents", "dora"].forEach(function (tab) {
+    if (_vendorTab === "dora" && !_isDoraEnabled())
+        _vendorTab = "info";
+    _vendorDetailTabs().forEach(function (tab) {
         h += '<button class="vendor-tab' + (_vendorTab === tab ? ' active' : '') + '" data-click="setVendorTab" data-args=\'' + _da(tab) + '\'>' + t("vendor.tab_" + tab) + '</button>';
     });
     h += '</div>';
@@ -6672,6 +6687,27 @@ window.closeModal = closeModal;
 function _isDoraEnabled() {
     return localStorage.getItem("tprm_dora_enabled") !== "false";
 }
+function _vendorDetailTabs() {
+    var tabs = ["info", "risks", "assessments", "documents"];
+    if (_isDoraEnabled())
+        tabs.push("dora");
+    return tabs;
+}
+/** Shows or hides the static DORA entry points of the page (rail item,
+ *  RoI export menu, help tab) — they carry `data-dora-feature`. The
+ *  rendered panels check _isDoraEnabled() themselves. */
+function _applyDoraVisibility() {
+    var on = _isDoraEnabled();
+    document.querySelectorAll("[data-dora-feature]").forEach(function (el) {
+        el.classList.toggle("ct-hidden", !on);
+    });
+    if (!on) {
+        var doraHelp = document.getElementById("help-tab-dora");
+        if (doraHelp && doraHelp.classList.contains("active") && typeof switchHelpTab === "function") {
+            switchHelpTab("methodo");
+        }
+    }
+}
 function _getDoraThresholds() {
     return {
         maxCriteria: parseInt(localStorage.getItem("tprm_dora_max_criteria")) || 3,
@@ -7477,6 +7513,7 @@ function renderAll() {
         }
     }
     _applyStaticTranslations();
+    _applyDoraVisibility();
     renderPanel();
     if (typeof _updateUndoButtons === "function")
         _updateUndoButtons();
